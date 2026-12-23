@@ -1062,46 +1062,52 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
 
     const Curriculum = require('../models/Curriculum');
     const MasterCurriculum = require('../models/MasterCurriculum');
+    const {
+      isGdtcCourse,
+      isGdqpCourse,
+      isRenNgheCourse,
+      isGraduationCourse,
+      classifyDegreeProgram,
+      evaluateCourseCreditEligibility,
+      determineMaxCurriculumSemester,
+      calculateCurriculumCredits
+    } = require('../utils/curriculumRules');
 
-    // Đồng bộ lại Curriculum từ SQL Server nếu force=true hoặc chưa có dữ liệu trong cache
-    const currCount = await Curriculum.count({ where: { userId: req.user.id } });
-    if ((req.query.force === 'true' || currCount === 0) && pool && req.user.tuafStudentId) {
-      try {
-        const tuafQueries = require('../services/tuafQueries');
-        const dbCurriculum = await tuafQueries.getStudentCurriculum(pool, req.user.tuafStudentId);
-        if (dbCurriculum && dbCurriculum.length > 0) {
-          await Curriculum.destroy({ where: { userId: req.user.id } });
-          await Curriculum.bulkCreate(dbCurriculum.map(r => ({
-            courseName: r.courseName,
-            courseCode: r.courseCode || '',
-            credits: r.credits || 0,
-            courseType: r.isElective ? 'Tự chọn' : 'Bắt buộc',
-            semester: r.semester || 1,
-            knowledgeBlock: r.knowledgeBlock || 'Kiến thức giáo dục chuyên nghiệp',
-            status: 'Chưa học',
-            userId: req.user.id
-          })));
-        }
-      } catch (cErr) {
-        console.warn('⚠️ [API /curriculum] Lỗi đồng bộ CTĐT SQL Server:', cErr.message);
-      }
-    }
-
-    // 1. Lấy thông tin ngành & khóa đào tạo của sinh viên từ SQL Server để tra đúng khung chuẩn
+    // 1. Lấy đầy đủ thông tin Hệ đào tạo, Ngành, Khóa, Lớp và ID_dt thực tế của sinh viên từ SQL Server
     let studentSummary = null;
+    let liveDbCurriculum = [];
     if (pool && req.user.tuafStudentId) {
       try {
         const tuafQueries = require('../services/tuafQueries');
         studentSummary = await tuafQueries.getStudentCurriculumSummary(pool, req.user.tuafStudentId);
+        liveDbCurriculum = await tuafQueries.getStudentCurriculum(pool, req.user.tuafStudentId);
       } catch (sErr) {
-        console.warn('⚠️ [API /curriculum] Lỗi lấy thông tin ngành của sinh viên:', sErr.message);
+        console.warn('⚠️ [API /curriculum] Lỗi lấy khung CTĐT từ SQL Server:', sErr.message);
       }
     }
 
-    // 1.1 Tìm MasterCurriculum phù hợp cho sinh viên:
-    // Ưu tiên 1: Theo idDt (Chương trình đào tạo gán theo lớp sinh viên)
-    // Ưu tiên 2: Theo majorCode và cohort (ví dụ 7480201 - K56)
-    // Ưu tiên 3: Mặc định ngành 7480201 - K56
+    // Đồng bộ cache bảng Curriculums trong PG theo đúng khung của SV khi có dữ liệu thật từ SQL Server
+    if (liveDbCurriculum.length > 0) {
+      try {
+        await Curriculum.destroy({ where: { userId: req.user.id } });
+        await Curriculum.bulkCreate(liveDbCurriculum.map(r => ({
+          courseName: r.courseName,
+          courseCode: r.courseCode || '',
+          credits: r.credits || 0,
+          courseType: r.isElective ? 'Tự chọn' : 'Bắt buộc',
+          semester: r.semester || 0,
+          knowledgeBlock: r.knowledgeBlock || 'Kiến thức giáo dục chuyên nghiệp',
+          status: 'Chưa học',
+          userId: req.user.id
+        })));
+      } catch (cErr) {
+        console.warn('⚠️ [API /curriculum] Lỗi cập nhật cache Curriculum PG:', cErr.message);
+      }
+    }
+
+    // 1.1 Tìm MasterCurriculum ĐÚNG khớp với lớp/ngành/khóa/hệ của sinh viên (TUYỆT ĐỐI KHÔNG fallback cứng 7480201 - K56)
+    // Ưu tiên 1: Khớp chính xác ID_dt của SV/Lớp
+    // Ưu tiên 2: Nếu là hệ DHCQ và chưa gắn ID_dt trên MasterCurriculum, khớp đúng cả majorCode lẫn cohort
     let masterList = [];
     if (studentSummary?.ID_dt) {
       masterList = await MasterCurriculum.findAll({
@@ -1110,26 +1116,24 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
       });
     }
 
-    if (masterList.length === 0 && studentSummary?.majorCode) {
-      const cohortCode = studentSummary.cohort ? (String(studentSummary.cohort).startsWith('K') ? String(studentSummary.cohort) : `K${studentSummary.cohort}`) : 'K56';
+    const isDhcqSystem = !studentSummary?.trainingSystemCode || studentSummary.trainingSystemCode.toUpperCase() === 'DHCQ';
+    if (masterList.length === 0 && isDhcqSystem && studentSummary?.majorCode && studentSummary?.cohort) {
+      const cohortCode = String(studentSummary.cohort).startsWith('K')
+        ? String(studentSummary.cohort)
+        : `K${studentSummary.cohort}`;
       masterList = await MasterCurriculum.findAll({
         where: { majorCode: studentSummary.majorCode, cohort: cohortCode, isActive: true },
         order: [['semester', 'ASC'], ['stt', 'ASC'], ['courseName', 'ASC']]
       });
     }
 
-    if (masterList.length === 0) {
-      masterList = await MasterCurriculum.findAll({
-        where: { majorCode: '7480201', cohort: 'K56', isActive: true },
-        order: [['semester', 'ASC'], ['stt', 'ASC'], ['courseName', 'ASC']]
-      });
-    }
-
-    // Fallback: nếu chưa cấu hình MasterCurriculum, dùng rawCurriculum
-    const rawCurriculum = await Curriculum.findAll({
-      where: { userId: req.user.id },
-      order: [['semester', 'ASC'], ['knowledgeBlock', 'ASC'], ['courseName', 'ASC']]
-    });
+    // Nếu lớp chưa upload MasterCurriculum Excel riêng, dùng trực tiếp khung CTĐT chuẩn của đúng ID_dt từ SQL Server (hoặc PG cache)
+    const rawCurriculum = liveDbCurriculum.length > 0
+      ? liveDbCurriculum
+      : await Curriculum.findAll({
+          where: { userId: req.user.id },
+          order: [['semester', 'ASC'], ['knowledgeBlock', 'ASC'], ['courseName', 'ASC']]
+        });
 
     // 2. Lấy tất cả điểm đã có
     const grades = await Grade.findAll({
@@ -1236,7 +1240,7 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
       }
     };
 
-    // 6. Xây dựng danh sách môn học đã merge
+    // 6. Xây dựng danh sách môn học đã merge & xác định bậc đào tạo (Cử nhân vs Kỹ sư / Thú y)
     let baseList = [];
     let isMasterUsed = false;
     if (masterList.length > 0) {
@@ -1245,6 +1249,18 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
     } else {
       baseList = rawCurriculum;
     }
+
+    const degreeInfo = classifyDegreeProgram(
+      {
+        majorCode: studentSummary?.majorCode,
+        majorName: studentSummary?.majorName,
+        specialtyName: studentSummary?.specialtyName,
+        className: studentSummary?.className || req.user.className,
+        durationYears: studentSummary?.durationYears,
+        isTechnical: studentSummary?.isTechnical
+      },
+      baseList
+    );
 
     const matchedGrades = new Set();
 
@@ -1277,19 +1293,40 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
         status = 'studying';
       }
 
+      const courseObj = {
+        courseName: c.courseName,
+        courseNameEn: c.courseNameEn || '',
+        courseCode: c.courseCode,
+        credits: Number(c.credits) || 0,
+        kienThucId: Number(c.kienThucId) || 0,
+        knowledgeBlock: c.blockName || c.knowledgeBlock || (c.semester ? `Học kỳ ${c.semester}` : 'Chung'),
+        isGraduationCourse: Boolean(c.isGraduationCourse)
+      };
+
+      const isGdtcOrGdqp = isGdtcCourse(courseObj) || isGdqpCourse(courseObj);
+      const isRenNghe = isRenNgheCourse(courseObj);
+      const isGrad = isGraduationCourse(courseObj);
+      const creditElig = evaluateCourseCreditEligibility(courseObj, degreeInfo);
+      const isConditionFlag = Boolean(c.isCondition) || isGdtcOrGdqp;
+
       return {
         courseName: c.courseName,
         courseNameEn: c.courseNameEn || '',
         courseCode: c.courseCode,
-        credits: c.credits,
+        credits: Number(c.credits) || 0,
         theoryHours: c.theoryHours || 0,
         practiceHours: c.practiceHours || 0,
-        courseType: c.courseType || (c.isCondition ? 'Điều kiện' : (c.isElective ? 'Tự chọn' : 'Bắt buộc')),
+        courseType: c.courseType || (isConditionFlag ? 'Điều kiện' : (c.isElective ? 'Tự chọn' : 'Bắt buộc')),
         isElective: Boolean(c.isElective),
-        isCondition: Boolean(c.isCondition),
-        semester: c.semester,
+        isCondition: isConditionFlag,
+        isRenNghe,
+        isGraduationCourse: isGrad,
+        isOrganized: c.isOrganized !== false,
+        countsTowardCredits: creditElig.countsTowardCredits,
+        exclusionReason: creditElig.exclusionReason,
+        semester: Number(c.semester) || 0,
         blockCode: c.blockCode || 'I',
-        knowledgeBlock: c.blockName || (c.semester ? `Học kỳ ${c.semester}` : 'Chung'),
+        knowledgeBlock: courseObj.knowledgeBlock,
         subBlockName: c.subBlockName || '',
         status,
         letterGrade,
@@ -1298,7 +1335,7 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
       };
     });
 
-    // 7. Bổ sung các môn sinh viên đã học nhưng không có trong Khung chuẩn (ví dụ NN702008, môn tự chọn khác)
+    // 7. Bổ sung các môn sinh viên đã học nhưng không có trong Khung chuẩn (ví dụ môn điều kiện, tự chọn khác)
     const addedUnmatchedCodes = new Set();
     for (const g of grades) {
       if (!matchedGrades.has(g.id)) {
@@ -1306,7 +1343,12 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
         if (code && addedUnmatchedCodes.has(code)) continue;
         if (code) addedUnmatchedCodes.add(code);
 
-        const isPE = code.startsWith('CB701') || peKeywords.some(k => (g.courseName || '').toLowerCase().includes(k));
+        const gCourseObj = { courseCode: g.courseCode || '', courseName: g.courseName || '' };
+        const isPE = isGdtcCourse(gCourseObj);
+        const isGdqp = isGdqpCourse(gCourseObj);
+        const isRenNghe = isRenNgheCourse(gCourseObj);
+        const creditElig = evaluateCourseCreditEligibility(gCourseObj, degreeInfo);
+        const isCond = isPE || isGdqp;
         const status = g.letterGrade === 'F' ? 'failed' : (g.letterGrade ? 'passed' : 'studying');
         const credits = g.credits != null && g.credits > 0 ? Number(g.credits) : 2;
 
@@ -1317,12 +1359,23 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
           credits,
           theoryHours: 0,
           practiceHours: 0,
-          courseType: isPE ? 'Điều kiện' : 'Tự chọn / Bổ sung',
-          isElective: !isPE,
-          isCondition: isPE,
+          courseType: isCond ? 'Điều kiện' : (isRenNghe ? 'Rèn nghề' : 'Tự chọn / Bổ sung'),
+          isElective: !isCond && !isRenNghe,
+          isCondition: isCond,
+          isRenNghe,
+          isGraduationCourse: isGraduationCourse(gCourseObj),
+          isOrganized: true,
+          countsTowardCredits: creditElig.countsTowardCredits,
+          exclusionReason: creditElig.exclusionReason,
           semester: null,
-          blockCode: isPE ? 'I.3' : 'II.3',
-          knowledgeBlock: isPE ? 'Khối kiến thức giáo dục thể chất*' : 'Học phần tích lũy đã học khác',
+          blockCode: isCond ? 'I.3' : 'II.3',
+          knowledgeBlock: isPE
+            ? 'Khối kiến thức giáo dục thể chất*'
+            : isGdqp
+            ? 'Khối kiến thức giáo dục quốc phòng*'
+            : isRenNghe
+            ? 'Khối kiến thức rèn nghề'
+            : 'Học phần tích lũy đã học khác',
           subBlockName: `${g.semester} — ${g.schoolYear}`,
           status,
           letterGrade: g.letterGrade,
@@ -1358,9 +1411,10 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
     }
     const byBlock = Object.values(blockGroups);
 
-    // 9. Gom nhóm theo Học kỳ (bySemester)
+    // 9. Gom nhóm động theo Học kỳ từ Học kỳ 1 đến kỳ học môn tốt nghiệp (hỗ trợ 7, 8, 9, 10+ học kỳ)
+    const maxSemester = determineMaxCurriculumSemester(mergedList, studentSummary || {});
     const semesterGroups = {};
-    for (let sem = 1; sem <= 8; sem++) {
+    for (let sem = 1; sem <= maxSemester; sem++) {
       semesterGroups[sem] = {
         semester: sem,
         semesterName: `Học kỳ ${sem}`,
@@ -1373,7 +1427,7 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
     }
     const otherGroup = {
       semester: 0,
-      semesterName: 'Học phần bổ sung / Môn điều kiện',
+      semesterName: 'Học phần bổ sung / Chưa phân kỳ',
       totalCredits: 0,
       passedCredits: 0,
       totalCourses: 0,
@@ -1392,34 +1446,36 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
     };
 
     for (const item of mergedList) {
-      const sem = item.semester;
+      const sem = Number(item.semester) || 0;
+      const countedCredits = item.countsTowardCredits ? (Number(item.credits) || 0) : 0;
       if (item.isOrganized === false) {
         unorganizedGroup.totalCourses++;
-        unorganizedGroup.totalCredits += item.credits;
+        unorganizedGroup.totalCredits += countedCredits;
         if (item.status === 'passed') {
           unorganizedGroup.passedCourses++;
-          unorganizedGroup.passedCredits += item.credits;
+          unorganizedGroup.passedCredits += countedCredits;
         }
         unorganizedGroup.courses.push(item);
-      } else if (sem && semesterGroups[sem]) {
+      } else if (sem >= 1 && semesterGroups[sem]) {
         semesterGroups[sem].totalCourses++;
-        semesterGroups[sem].totalCredits += item.credits;
+        semesterGroups[sem].totalCredits += countedCredits;
         if (item.status === 'passed') {
           semesterGroups[sem].passedCourses++;
-          semesterGroups[sem].passedCredits += item.credits;
+          semesterGroups[sem].passedCredits += countedCredits;
         }
         semesterGroups[sem].courses.push(item);
       } else {
         otherGroup.totalCourses++;
-        otherGroup.totalCredits += item.credits;
+        otherGroup.totalCredits += countedCredits;
         if (item.status === 'passed') {
           otherGroup.passedCourses++;
-          otherGroup.passedCredits += item.credits;
+          otherGroup.passedCredits += countedCredits;
         }
         otherGroup.courses.push(item);
       }
     }
-    const bySemester = Object.values(semesterGroups);
+    // Chỉ giữ các học kỳ có môn hoặc trong khung chuẩn từ 1..maxSemester
+    const bySemester = Object.values(semesterGroups).filter(g => g.courses.length > 0);
     if (otherGroup.courses.length > 0) {
       bySemester.push(otherGroup);
     }
@@ -1427,56 +1483,62 @@ router.get('/curriculum', authMiddleware, async (req, res) => {
       bySemester.push(unorganizedGroup);
     }
 
-    // 10. Thống kê tiến độ tốt nghiệp chuẩn
-    let totalGraduationCredits = 153;
-    if (masterList.length > 0) {
-      const seenGradCodes = new Set();
-      const calcCredits = masterList
-        .filter(c => c.isOrganized !== false && !c.isCondition)
-        .reduce((sum, c) => {
-          const code = (c.courseCode || '').toUpperCase().trim();
-          if (code && seenGradCodes.has(code)) return sum;
-          if (code) seenGradCodes.add(code);
-          return sum + (c.credits || 0);
-        }, 0);
-      if (calcCredits > 0) totalGraduationCredits = calcCredits;
-    } else if (rawCurriculum.length > 0) {
-      const cCredits = rawCurriculum.reduce((sum, c) => sum + (c.credits || 0), 0);
-      if (cCredits > 0) totalGraduationCredits = cCredits;
-    }
-
-    const passedGraduationCodes = new Set();
-    const passedCredits = mergedList
-      .filter(c => !c.isCondition && c.status === 'passed')
-      .reduce((sum, c) => {
-        const code = (c.courseCode || '').toUpperCase().trim();
-        if (code && passedGraduationCodes.has(code)) return sum;
-        if (code) passedGraduationCodes.add(code);
-        return sum + (c.credits || 0);
-      }, 0);
-
-    const effectiveTotalCredits = totalGraduationCredits > 0 ? totalGraduationCredits : 153;
+    // 10. Thống kê tiến độ tốt nghiệp chuẩn theo đúng quy tắc Cử nhân vs Kỹ sư / Thú y
+    const creditStats = calculateCurriculumCredits(baseList, mergedList, degreeInfo);
+    const effectiveTotalCredits = creditStats.totalCredits;
+    const passedCredits = creditStats.passedCredits;
+    const progressPercent = creditStats.progressPercent;
 
     const failedCount = mergedList.filter(c => c.status === 'failed').length;
     const studyingCount = mergedList.filter(c => c.status === 'studying').length;
-    const progressPercent = Math.min(100, Math.round((passedCredits / effectiveTotalCredits) * 100));
+    const cohortDisplay = studentSummary?.cohort
+      ? (String(studentSummary.cohort).startsWith('K') ? String(studentSummary.cohort) : `K${studentSummary.cohort}`)
+      : '';
+
+    const programInfo = {
+      idDt: studentSummary?.ID_dt || null,
+      trainingSystemCode: studentSummary?.trainingSystemCode || '',
+      trainingSystemName: studentSummary?.trainingSystemName || 'Đại học chính quy',
+      majorCode: studentSummary?.majorCode || '',
+      majorName: studentSummary?.majorName || '',
+      specialtyName: studentSummary?.specialtyName || '',
+      cohort: cohortDisplay,
+      className: studentSummary?.className || req.user.className || '',
+      facultyName: studentSummary?.facultyName || '',
+      degreeType: degreeInfo.degreeType,
+      degreeLabel: degreeInfo.degreeLabel,
+      excludeRenNghe: degreeInfo.excludeRenNghe,
+      creditRuleNote: degreeInfo.creditRuleNote,
+      maxSemester
+    };
 
     res.json({
       success: true,
       data: mergedList,
       byBlock,
       bySemester,
+      programInfo,
       graduationRequirements,
       summary: {
         totalCourses: mergedList.length,
+        totalCurriculumCourses: baseList.length,
+        totalCountedCourses: creditStats.totalCountedCourses,
+        passedCountedCourses: creditStats.passedCountedCourses,
         totalCredits: effectiveTotalCredits,
         passedCredits,
         failedCount,
         studyingCount,
         progressPercent,
-        conditionCredits: peEarnedCredits
+        conditionCredits: peEarnedCredits,
+        excludedGdtcGdqpCredits: creditStats.excludedGdtcGdqpCredits,
+        excludedRenNgheCredits: creditStats.excludedRenNgheCredits,
+        degreeType: degreeInfo.degreeType,
+        degreeLabel: degreeInfo.degreeLabel,
+        creditRuleNote: degreeInfo.creditRuleNote,
+        maxSemester,
+        isStandardCurriculum: isMasterUsed || liveDbCurriculum.length > 0
       },
-      source: isMasterUsed ? 'master_curriculum' : (rawCurriculum.length > 0 ? 'portal' : 'grades_fallback'),
+      source: isMasterUsed ? 'master_curriculum' : (liveDbCurriculum.length > 0 ? 'tuaf_sql_curriculum' : (rawCurriculum.length > 0 ? 'portal' : 'grades_fallback')),
       lastSyncedAt: req.user.lastSyncedAt
     });
   } catch (error) {
@@ -1535,6 +1597,48 @@ router.get('/diem-ren-luyen/all', authMiddleware, async (req, res) => {
   } catch (error) {
     console.error('❌ [API /diem-ren-luyen/all] Lỗi:', error.message);
     res.status(500).json({ success: false, message: 'Không thể tải lịch sử điểm rèn luyện!' });
+  }
+});
+
+/**
+ * @route   GET /api/graduation-warning/me
+ * @desc    Cảnh báo sớm tình trạng học tập & lộ trình tốt nghiệp của SV đang đăng nhập
+ * @access  Private (JWT, role=student)
+ */
+router.get('/graduation-warning/me', authMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'student') {
+      return res.json({ success: true, data: null });
+    }
+    const { evaluateSingleStudentWarning } = require('../services/graduationWarningService');
+    const data = await evaluateSingleStudentWarning(req.user);
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('❌ [API /graduation-warning/me] Lỗi:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể đánh giá cảnh báo tốt nghiệp!' });
+  }
+});
+
+/**
+ * @route   GET /api/retake-classes/opportunities
+ * @desc    Danh sách các môn SV đang bị điểm F (chưa học lại đạt) chuẩn bị có lớp mở trong đợt ĐKHP sắp tới
+ * @access  Private (JWT, role=student)
+ */
+router.get('/retake-classes/opportunities', authMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'student') {
+      return res.json({ success: true, total: 0, data: [] });
+    }
+    const { getStudentRetakeClassOpportunities } = require('../services/retakeClassAlertService');
+    const opportunities = await getStudentRetakeClassOpportunities(req.user);
+    return res.json({
+      success: true,
+      total: opportunities.length,
+      data: opportunities
+    });
+  } catch (error) {
+    console.error('❌ [API /retake-classes/opportunities] Lỗi:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể kiểm tra danh sách lớp mở môn điểm F!' });
   }
 });
 

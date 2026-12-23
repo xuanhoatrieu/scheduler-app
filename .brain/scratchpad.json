@@ -1,37 +1,64 @@
 {
-  "active_feature": "Cập nhật Một cửa SV (tự lấy SĐT từ DB, bỏ trường năm tốt nghiệp, cấu hình Nơi nhận kết quả trực tiếp) & Sửa logic + giao diện Chuẩn đầu ra tốt nghiệp (Điểm số)",
+  "active_feature": "Nâng cấp toàn diện 7 hạng mục (TUAF Scheduler v2)",
   "target_app": "TUAF Scheduler (Backend + Mobile App)",
+  "plan_file": "docs/plans/active/nâng-cấp-toàn-diện-7-hạng-mục-thanh-tra-lms-ctđt-điểm-danh-chữ-ký-một-cửa-thi-ghép-cảnh-báo-tốt-nghiệp.md",
+  "stories": ["US-V2-01", "US-V2-02", "US-V2-03", "US-V2-04", "US-V2-05"],
   "key_files": [
-    "backend/models/ServiceCatalog.js",
-    "backend/services/oneStopSeeder.js",
-    "backend/routes/oneStopRoutes.js",
-    "backend/public/admin/index.html",
-    "backend/public/admin/js/onestop.js",
-    "backend/public/onegate/index.html",
-    "mobile/screens/OneStopServiceScreen.js",
+    "backend/utils/lmsCalculator.js",
+    "backend/services/inspectorAlertService.js",
+    "backend/utils/curriculumRules.js",
+    "backend/models/AttendanceSession.js",
+    "backend/utils/attendanceThreshold.js",
+    "backend/utils/xlsxBuilder.js",
+    "backend/services/lecturerAttendanceService.js",
+    "backend/models/UserSignature.js",
+    "backend/models/FacultyLeader.js",
+    "backend/utils/oneStopApprovalFlow.js",
+    "backend/services/deferredExamService.js",
+    "backend/models/GraduationWarning.js",
+    "backend/services/graduationWarningService.js",
+    "backend/services/retakeClassAlertService.js",
+    "backend/routes/inspector.js",
     "backend/routes/schedule.js",
-    "mobile/screens/GradesScreen.js",
+    "backend/routes/lecturer.js",
+    "backend/routes/oneStopRoutes.js",
+    "mobile/screens/inspector/AttendanceScreen.js",
     "mobile/components/CurriculumView.js",
-    "backend/tests/oneStopService.test.js"
+    "mobile/screens/lecturer/StudentAttendanceScreen.js",
+    "mobile/screens/lecturer/ClassListScreen.js",
+    "mobile/screens/lecturer/HomeroomScreen.js",
+    "mobile/screens/lecturer/LecturerUtilitiesScreen.js",
+    "mobile/screens/lecturer/StaffOneStopScreen.js",
+    "mobile/screens/OneStopServiceScreen.js",
+    "mobile/screens/ProfileScreen.js",
+    "mobile/components/SignaturePadModal.js"
   ],
   "database": {
-    "tables": [
+    "postgres_tables": [
+      "Attendances",
+      "StudentAttendances",
+      "AttendanceSessions",
       "ServiceCatalogs",
       "ServiceRequests",
-      "ServiceRequestLogs",
-      "Grades",
-      "STU_HoSoSinhVien (SQL Server TUAF)"
+      "UserSignatures",
+      "FacultyLeaders",
+      "MasterCurriculums",
+      "GraduationWarnings"
     ],
-    "schema_file": "backend/config/db.js"
+    "tuaf_sqlserver_readonly": [
+      "PLAN_SuKienTinChi_TC_KhauBai",
+      "PLAN_HinhThucGiang",
+      "PLAN_MonTinChi_TC",
+      "PLAN_LopTinChi_TC",
+      "PLAN_ChuongTrinhDaoTao",
+      "PLAN_ChuongTrinhDaoTaoChiTiet",
+      "MARK_TochucThiChiTiet_TC",
+      "TCT_DotThi",
+      "TCT_DotThi_Mon",
+      "HR_LYLICH",
+      "PLAN_HocKyDangKy_TC"
+    ]
   },
-  "endpoints": [
-    "GET /api/services",
-    "GET /api/services/my-requests",
-    "POST /api/services/requests",
-    "PUT /api/admin/services/:id",
-    "GET /api/grades/all",
-    "GET /api/curriculum"
-  ],
-  "last_status": "Đã hoàn thành 3 hạng mục: (1) Tự động lấy SĐT/Email sinh viên từ STU_HoSoSinhVien & bỏ trường Năm tốt nghiệp trên App; (2) Thêm cấu hình pickupLocation (Nơi nhận kết quả trực tiếp) cho từng thủ tục trên Admin và hiển thị trên App/Web; (3) Cập nhật logic Chuẩn Ngoại ngữ (3 học phần TA >= C) & Chuẩn Tin học (THĐC hoặc Nhập môn CNS&AI >= C) kèm thiết kế lại thẻ 2 tầng chống đè chữ. Đã pass 88/88 Backend tests và 53/53 Mobile tests.",
-  "updated_at": "2026-10-29T09:14:00+07:00"
+  "last_status": "Hoàn thành 5/5 Phases (US-V2-01 → US-V2-05): 120/120 backend unit tests PASS, đối soát SQL Server read-only & JSX Mobile PASS. Chờ người dùng review / quyết định commit & deploy.",
+  "updated_at": "2026-12-23T11:35:00+07:00"
 }

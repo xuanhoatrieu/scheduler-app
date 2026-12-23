@@ -144,6 +144,12 @@ const ServiceCatalog = sequelize.define(
       allowNull: false,
       defaultValue: false,
     },
+    approvalFlow: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: ['student'],
+      comment: "Chuỗi cấp ký duyệt điện tử: ['student'] | ['student','gvcn'] | ['student','gvcn','faculty']",
+    },
     isActive: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

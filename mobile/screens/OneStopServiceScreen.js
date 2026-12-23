@@ -18,14 +18,19 @@ import {
 import {
   cancelOneStopRequest,
   createOneStopRequest,
+  getDeferredExamOpportunities,
   getMyOneStopRequests,
+  getMySignature,
   getOneStopServices,
   rateOneStopRequest,
   uploadOneStopReceipt,
 } from '../services/api';
+import SignaturePadModal from '../components/SignaturePadModal';
 import { Colors } from '../theme/colors';
 
 const STATUS_META = {
+  pending_gvcn: { label: 'Chờ GVCN ký', bg: '#fef3c7', color: '#b45309', icon: 'create-outline' },
+  pending_faculty: { label: 'Chờ BCN Khoa ký', bg: '#ede9fe', color: '#6d28d9', icon: 'ribbon-outline' },
   pending_payment: { label: 'Chờ nộp lệ phí', bg: '#fef3c7', color: '#92400e', icon: 'card-outline' },
   payment_review: { label: 'Chờ đối soát phí', bg: '#dbeafe', color: '#1e40af', icon: 'time-outline' },
   submitted: { label: 'Đã tiếp nhận', bg: '#e0f2fe', color: '#0369a1', icon: 'paper-plane-outline' },
@@ -55,10 +60,13 @@ const normalizeDeliveryKey = (key) => {
 const DEFAULT_RECEIPT_PLACEHOLDER_B64 =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-export default function OneStopServiceScreen({ user }) {
+export default function OneStopServiceScreen({ user, route }) {
   const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'my_requests'
   const [services, setServices] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
+  const [mySignature, setMySignature] = useState(null);
+  const [signatureModalVisible, setSignatureModalVisible] = useState(false);
+  const [deferredOpps, setDeferredOpps] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -86,13 +94,17 @@ export default function OneStopServiceScreen({ user }) {
 
   const loadData = useCallback(async () => {
     try {
-      const [srvRes, reqRes] = await Promise.all([
+      const [srvRes, reqRes, sigRes, defRes] = await Promise.all([
         getOneStopServices(),
         getMyOneStopRequests(),
+        getMySignature(),
+        getDeferredExamOpportunities(),
       ]);
       if (srvRes.success) setServices(srvRes.data || []);
       const reqList = reqRes.success ? reqRes.data || [] : [];
       if (reqRes.success) setMyRequests(reqList);
+      if (sigRes.success) setMySignature(sigRes.data || null);
+      if (defRes.success) setDeferredOpps(defRes.data || []);
 
       const resolvedPhone =
         srvRes?.studentContact?.phone ||
@@ -128,13 +140,25 @@ export default function OneStopServiceScreen({ user }) {
     loadData();
   }, [loadData]);
 
+  // Hỗ trợ deep-link từ Push Notification "Đăng ký thi ghép" hoặc màn hình Lịch thi
+  useEffect(() => {
+    const prefillCode = route?.params?.prefillServiceCode;
+    const prefillData = route?.params?.prefillFormData;
+    if (prefillCode && services.length > 0) {
+      const matched = services.find((s) => s.code === prefillCode);
+      if (matched) {
+        openApplyModal(matched, prefillData || {});
+      }
+    }
+  }, [route?.params?.prefillServiceCode, services]);
+
   const onRefresh = async () => {
     setRefreshing(true);
     await loadData();
     setRefreshing(false);
   };
 
-  const openApplyModal = (srv) => {
+  const openApplyModal = (srv, prefillOverrides = {}) => {
     setSelectedService(srv);
     const defaults = {};
     const validSchemaFields = (srv.formSchema || []).filter(
@@ -143,7 +167,9 @@ export default function OneStopServiceScreen({ user }) {
     for (const f of validSchemaFields) {
       const fName = f.name || f.key;
       if (!fName) continue;
-      if (f.defaultValue !== undefined) {
+      if (prefillOverrides && prefillOverrides[fName] !== undefined) {
+        defaults[fName] = String(prefillOverrides[fName]);
+      } else if (f.defaultValue !== undefined) {
         defaults[fName] = String(f.defaultValue);
       } else if (f.type === 'select' && Array.isArray(f.options) && f.options[0]) {
         defaults[fName] = f.options[0];
@@ -372,6 +398,72 @@ export default function OneStopServiceScreen({ user }) {
         >
           {activeTab === 'catalog' ? (
             <>
+              {/* BANNER CHỮ KÝ ĐIỆN TỬ CÁ NHÂN */}
+              <TouchableOpacity
+                style={[styles.infoBanner, { backgroundColor: mySignature ? '#f0fdf4' : '#fffbeb', borderColor: mySignature ? '#bbf7d0' : '#fde68a' }]}
+                onPress={() => setSignatureModalVisible(true)}
+                activeOpacity={0.85}
+              >
+                <Ionicons
+                  name={mySignature ? 'checkmark-done-circle' : 'create-outline'}
+                  size={20}
+                  color={mySignature ? '#166534' : '#b45309'}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.infoBannerTxt, { fontWeight: '800', color: mySignature ? '#166534' : '#92400e' }]}>
+                    {mySignature ? 'Đã lưu chữ ký điện tử gắn định danh tài khoản' : 'Chưa tạo chữ ký điện tử cá nhân'}
+                  </Text>
+                  <Text style={[styles.infoBannerTxt, { fontSize: 11.5, marginTop: 2 }]}>
+                    {mySignature
+                      ? 'Chữ ký sẽ tự động gắn sẵn vào đơn Một cửa (chạm để cập nhật lại).'
+                      : 'Chạm để vẽ tay hoặc tải ảnh chữ ký — không cần in đơn và scan lại.'}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color="#64748b" />
+              </TouchableOpacity>
+
+              {/* BANNER CƠ HỘI ĐĂNG KÝ THI GHÉP CHO SV HOÃN THI */}
+              {deferredOpps.length > 0 && (
+                <View style={{ backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: 14, padding: 12, marginBottom: 12 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                    <Ionicons name="notifications-circle" size={18} color="#dc2626" />
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#991b1b', flex: 1 }}>
+                      Đợt thi sắp tới có {deferredOpps.length} môn bạn đã hoãn thi!
+                    </Text>
+                  </View>
+                  {deferredOpps.map((opp, idx) => (
+                    <View
+                      key={`${opp.idDotThi}_${opp.courseCode}_${idx}`}
+                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, backgroundColor: '#fff', borderRadius: 10, padding: 10, marginTop: 6, borderWidth: 1, borderColor: '#fee2e2' }}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>{opp.courseName}</Text>
+                        <Text style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                          {opp.courseCode} • Đợt {opp.examBatchName} {opp.examStartDate ? `(${opp.examStartDate})` : ''}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={{ backgroundColor: '#dc2626', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
+                        onPress={() => {
+                          const targetSrv =
+                            services.find((s) => s.code === 'DANG_KY_THI_GHEP') || services[0];
+                          if (targetSrv) {
+                            openApplyModal(targetSrv, {
+                              courseName: opp.courseName,
+                              courseCode: opp.courseCode,
+                              examBatchName: `Đợt ${opp.examBatchName} (${opp.examStartDate || ''} - ${opp.examEndDate || ''})`,
+                              deferredReason: opp.deferredReason || `Hoãn thi ${opp.deferredTerm || ''}`.trim(),
+                            });
+                          }
+                        }}
+                      >
+                        <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '800' }}>Đăng ký thi ghép</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              )}
+
               <View style={styles.infoBanner}>
                 <Ionicons name="shield-checkmark" size={20} color="#166534" />
                 <Text style={styles.infoBannerTxt}>
@@ -661,6 +753,29 @@ export default function OneStopServiceScreen({ user }) {
                 onChangeText={setExtraNote}
                 placeholder="Ghi chú thêm..."
               />
+
+              {/* XÁC NHẬN CHỮ KÝ ĐIỆN TỬ GẮN VÀO ĐƠN */}
+              <View style={{ marginTop: 12, padding: 10, borderRadius: 10, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#cbd5e1' }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f172a' }}>✍️ Chữ ký điện tử của bạn:</Text>
+                  <TouchableOpacity onPress={() => setSignatureModalVisible(true)}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#166534' }}>
+                      {mySignature ? 'Đổi chữ ký' : '+ Tạo chữ ký ngay'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+                {mySignature?.signatureDataUri ? (
+                  <Image
+                    source={{ uri: mySignature.signatureDataUri }}
+                    style={{ width: 160, height: 48, marginTop: 6, alignSelf: 'center' }}
+                    resizeMode="contain"
+                  />
+                ) : (
+                  <Text style={{ fontSize: 11.5, color: '#64748b', marginTop: 4 }}>
+                    Chưa có chữ ký lưu sẵn — bạn có thể bấm "+ Tạo chữ ký ngay" để vẽ tay hoặc tải ảnh lên.
+                  </Text>
+                )}
+              </View>
             </ScrollView>
 
             <TouchableOpacity
@@ -670,12 +785,26 @@ export default function OneStopServiceScreen({ user }) {
             >
               <Ionicons name="paper-plane" size={18} color="#fff" />
               <Text style={styles.submitPrimaryBtnTxt}>
-                {submitting ? 'Đang gửi hồ sơ...' : 'Nộp Hồ Sơ Trực Tuyến'}
+                {submitting
+                  ? 'Đang gửi hồ sơ...'
+                  : Array.isArray(selectedService?.approvalFlow) &&
+                    (selectedService.approvalFlow.includes('gvcn') ||
+                      selectedService.approvalFlow.includes('faculty'))
+                  ? 'Ký & Gửi Xin Chữ Ký (GVCN / Khoa)'
+                  : 'Ký Điện Tử & Nộp Hồ Sơ Ngay'}
               </Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
+
+      <SignaturePadModal
+        visible={signatureModalVisible}
+        user={user}
+        existingSignature={mySignature}
+        onClose={() => setSignatureModalVisible(false)}
+        onSaved={(sig) => setMySignature(sig)}
+      />
 
       {/* MODAL 2: CHI TIẾT HỒ SƠ, VIETQR, TẢI PDF & ĐÁNH GIÁ SAO */}
       <Modal
@@ -722,6 +851,18 @@ export default function OneStopServiceScreen({ user }) {
                       </Text>
                     </Text>
                   )}
+
+                {detailRequest.signedFormPdfUrl ? (
+                  <TouchableOpacity
+                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#ecfdf5', borderWidth: 1, borderColor: '#a7f3d0', borderRadius: 10, paddingVertical: 10, marginTop: 10 }}
+                    onPress={() => openExternalUrl(detailRequest.signedFormPdfUrl)}
+                  >
+                    <Ionicons name="document-attach-outline" size={17} color="#047857" />
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#047857' }}>
+                      Xem Bản Đơn Điện Tử Đã Gắn Chữ Ký
+                    </Text>
+                  </TouchableOpacity>
+                ) : null}
 
                 {detailRequest.staffNote ? (
                   <View style={styles.staffNoteBox}>

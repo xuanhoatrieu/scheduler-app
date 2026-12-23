@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,12 +11,21 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { syncHistory } from '../services/api';
+import SignaturePadModal from '../components/SignaturePadModal';
+import { getMySignature, syncHistory } from '../services/api';
 import { Colors } from '../theme/colors';
 
 export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState(null);
+  const [mySignature, setMySignature] = useState(null);
+  const [sigModalVisible, setSigModalVisible] = useState(false);
+
+  useEffect(() => {
+    getMySignature().then((res) => {
+      if (res.success && res.data) setMySignature(res.data);
+    });
+  }, []);
 
   const handleSyncHistory = async () => {
     setSyncing(true);
@@ -172,6 +181,35 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
             </View>
           </View>
         </View>
+
+        {/* Quản lý Chữ ký điện tử cá nhân (cho SV, GVCN, Ban Chủ nhiệm Khoa) */}
+        <View style={styles.actionSection}>
+          <Text style={styles.sectionTitle}>CHỮ KÝ ĐIỆN TỬ MỘT CỬA</Text>
+          <TouchableOpacity
+            style={styles.syncButton}
+            onPress={() => setSigModalVisible(true)}
+            activeOpacity={0.8}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <Ionicons
+                name={mySignature ? 'checkmark-done-circle' : 'create-outline'}
+                size={20}
+                color="#fff"
+              />
+              <Text style={styles.syncButtonText}>
+                {mySignature ? 'Cập nhật Chữ ký điện tử (Đã lưu)' : 'Tạo Chữ ký điện tử (Vẽ / Tải ảnh)'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        </View>
+
+        <SignaturePadModal
+          visible={sigModalVisible}
+          user={user}
+          existingSignature={mySignature}
+          onClose={() => setSigModalVisible(false)}
+          onSaved={(sig) => setMySignature(sig)}
+        />
 
         {/* Sync History Button - Chỉ hiển thị cho Sinh viên */}
         {user?.role === 'student' && (

@@ -1,7 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   RefreshControl,
   SafeAreaView,
@@ -11,7 +14,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { getClassStudents, getLecturerClasses } from '../../services/api';
+import {
+  getClassAttendanceExportConfig,
+  getClassStudents,
+  getLecturerClasses,
+} from '../../services/api';
 import { Colors } from '../../theme/colors';
 
 export default function ClassListScreen({ user, navigation, onBack }) {
@@ -22,6 +29,39 @@ export default function ClassListScreen({ user, navigation, onBack }) {
   const [studentModalClass, setStudentModalClass] = useState(null);
   const [modalStudents, setModalStudents] = useState([]);
   const [modalLoading, setModalLoading] = useState(false);
+  const [exportingLopId, setExportingLopId] = useState(null);
+
+  const handleExportAttendance = async (cls) => {
+    const targetIdLopTc = cls?.idLopTc || cls?.schedules?.find(s => s.idLopTc)?.idLopTc;
+    if (!targetIdLopTc) {
+      Alert.alert('Thông báo', 'Lớp học phần chưa có mã lớp tín chỉ để xuất Excel điểm danh.');
+      return;
+    }
+    setExportingLopId(targetIdLopTc);
+    try {
+      const { url, headers } = await getClassAttendanceExportConfig(targetIdLopTc);
+      const fileName = `DiemDanh_Lop_${targetIdLopTc}.xlsx`;
+      const localUri = `${FileSystem.documentDirectory}${fileName}`;
+      const dl = await FileSystem.downloadAsync(url, localUri, { headers });
+      if (dl.status === 200) {
+        const canShare = await Sharing.isAvailableAsync();
+        if (canShare) {
+          await Sharing.shareAsync(dl.uri, {
+            dialogTitle: `Xuất điểm danh: ${cls?.courseName || ''}`,
+            mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          });
+        } else {
+          Alert.alert('Thành công', `Đã lưu file Excel điểm danh: ${fileName}`);
+        }
+      } else {
+        Alert.alert('Lỗi xuất file', `Không thể tải file điểm danh (mã ${dl.status}).`);
+      }
+    } catch (e) {
+      Alert.alert('Lỗi', e.message || 'Không thể xuất file Excel điểm danh!');
+    } finally {
+      setExportingLopId(null);
+    }
+  };
 
   const openStudentList = async (cls) => {
     setStudentModalClass(cls);
@@ -144,13 +184,29 @@ export default function ClassListScreen({ user, navigation, onBack }) {
                 )}
 
                 <View style={styles.cardActions}>
-                  <TouchableOpacity
-                    style={styles.viewStudentsBtn}
-                    onPress={() => openStudentList(cls)}
-                  >
-                    <Ionicons name="people-outline" size={14} color={Colors.primary} />
-                    <Text style={styles.viewStudentsBtnText}>Danh sách sinh viên</Text>
-                  </TouchableOpacity>
+                  <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+                    <TouchableOpacity
+                      style={styles.viewStudentsBtn}
+                      onPress={() => openStudentList(cls)}
+                    >
+                      <Ionicons name="people-outline" size={14} color={Colors.primary} />
+                      <Text style={styles.viewStudentsBtnText}>DS sinh viên</Text>
+                    </TouchableOpacity>
+                    {(cls.idLopTc || cls.schedules?.some(s => s.idLopTc)) && (
+                      <TouchableOpacity
+                        style={[styles.viewStudentsBtn, { backgroundColor: '#dcfce7' }]}
+                        onPress={() => handleExportAttendance(cls)}
+                        disabled={exportingLopId === (cls.idLopTc || cls.schedules?.find(s => s.idLopTc)?.idLopTc)}
+                      >
+                        <Ionicons name="download-outline" size={14} color="#166534" />
+                        <Text style={[styles.viewStudentsBtnText, { color: '#166534' }]}>
+                          {exportingLopId === (cls.idLopTc || cls.schedules?.find(s => s.idLopTc)?.idLopTc)
+                            ? 'Đang xuất...'
+                            : 'Xuất ĐD'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                   <View style={styles.semesterRow}>
                     <Ionicons name="bookmark-outline" size={12} color={Colors.textMuted} />
                     <Text style={styles.semesterText}>{cls.semester} — {cls.schoolYear}</Text>

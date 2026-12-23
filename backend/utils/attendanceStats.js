@@ -17,6 +17,7 @@ const calculateSummary = (records, { includeAverages = false } = {}) => {
   const earlyLeave = records.filter(r => r.status === 'early_leave').length;
   const absent = records.filter(r => r.status === 'absent').length;
   const exempt = records.filter(r => r.status === 'exempt').length;
+  const lms = records.filter(r => r.status === 'lms').length;
 
   const summary = {
     totalRecords,
@@ -25,6 +26,7 @@ const calculateSummary = (records, { includeAverages = false } = {}) => {
     earlyLeave,
     absent,
     exempt,
+    lms,
     onTimePercent: 0,
     latePercent: 0,
     earlyLeavePercent: 0,
@@ -70,13 +72,22 @@ const groupByLecturer = (records, nameMap = {}) => {
         earlyLeave: 0,
         absent: 0,
         exempt: 0,
+        lms: 0,
+        rescheduled: 0,
+        substitute: 0,
         totalLateMinutes: 0,
         totalEarlyMinutes: 0,
       };
     }
     const g = byLecturer[r.lecturerId];
     g.totalClasses++;
-    g[r.status]++;
+    if (r.status && typeof g[r.status] === 'number') {
+      g[r.status]++;
+    } else if (r.status === 'on_time') {
+      g.onTime++;
+    } else if (r.status === 'early_leave') {
+      g.earlyLeave++;
+    }
     g.totalLateMinutes += r.lateMinutes || 0;
     g.totalEarlyMinutes += r.earlyMinutes || 0;
   }

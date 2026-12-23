@@ -122,12 +122,78 @@ const ServiceRequest = sequelize.define(
       allowNull: true,
       defaultValue: null,
     },
+    approvalFlow: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: ['student'],
+      comment: "Chuỗi cấp ký duyệt áp dụng cho hồ sơ: ['student'] | ['student','gvcn'] | ['student','gvcn','faculty']",
+    },
+    studentSignatureUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: '',
+      comment: 'Ảnh chữ ký điện tử của Sinh viên gắn vào đơn',
+    },
+    studentSignatureHash: {
+      type: DataTypes.STRING(64),
+      allowNull: true,
+      defaultValue: '',
+    },
+    studentSignedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+    gvcnSignatureUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: '',
+      comment: 'Ảnh chữ ký điện tử của GVCN xác nhận đơn',
+    },
+    gvcnSignedBy: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      defaultValue: '',
+    },
+    gvcnSignedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+    facultyNote: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: '',
+      comment: 'Ý kiến phê duyệt / nhận xét của Ban Chủ nhiệm Khoa',
+    },
+    facultySignatureUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: '',
+      comment: 'Ảnh chữ ký điện tử của Ban Chủ nhiệm Khoa',
+    },
+    facultySignedBy: {
+      type: DataTypes.STRING(150),
+      allowNull: true,
+      defaultValue: '',
+    },
+    facultySignedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      defaultValue: null,
+    },
+    signedFormPdfUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: '',
+      comment: 'File đơn PDF điện tử đã nhúng sẵn thông tin hệ thống + chữ ký các cấp',
+    },
     status: {
       type: DataTypes.STRING(32),
       allowNull: false,
       defaultValue: 'submitted',
       comment:
-        'pending_payment | payment_review | submitted | processing | need_more_info | ready_for_pickup | completed | rejected | cancelled',
+        'pending_gvcn | pending_faculty | pending_payment | payment_review | submitted | processing | need_more_info | ready_for_pickup | completed | rejected | cancelled',
     },
     deliveryMethod: {
       type: DataTypes.STRING(30),

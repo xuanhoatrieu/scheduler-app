@@ -5,6 +5,8 @@ const User = require('../models/User');
 const ServiceCatalog = require('../models/ServiceCatalog');
 const ServiceRequest = require('../models/ServiceRequest');
 const ServiceRequestLog = require('../models/ServiceRequestLog');
+const UserSignature = require('../models/UserSignature');
+const FacultyLeader = require('../models/FacultyLeader');
 const authMiddleware = require('../middleware/auth');
 const { adminLocalGuard } = require('../middleware/adminAuth');
 const { calculateBusinessDeadline, evaluateSlaStatus } = require('../utils/slaCalculator');
@@ -15,14 +17,30 @@ const {
   buildVietQrPaymentInfo,
   saveBase64Upload,
 } = require('../utils/oneStopHelpers');
-const { generateSimpleCertificatePdf } = require('../services/oneStopPdfService');
 const {
+  normalizeApprovalFlow,
+  computeInitialStatusAfterStudentSubmit,
+  computeNextStatusAfterGvcnSign,
+  computeNextStatusAfterFacultySign,
+  computeSignatureHash,
+  isFacultyLeaderAuthorizedForFaculty,
+} = require('../utils/oneStopApprovalFlow');
+const {
+  generateSimpleCertificatePdf,
+  saveSignedApplicationForm,
+} = require('../services/oneStopPdfService');
+const {
+  enqueueUserPush,
   notifyNewRequest,
   notifyReceiptUploaded,
   notifyStudentStatusUpdate,
   notifyOverdueExplanationSubmitted,
   sendWeeklyOneStopDigestEmail,
 } = require('../services/oneStopNotificationService');
+const {
+  getStudentDeferredExamOpportunities,
+  scanAndNotifyDeferredExams,
+} = require('../services/deferredExamService');
 const { scanOneStopSla } = require('../jobs/oneStopSlaJob');
 const tuafQueries = require('../services/tuafQueries');
 const { getPool } = require('../services/namvietConnector');
@@ -696,18 +714,68 @@ router.post('/requests', optionalAuth, async (req, res) => {
     const postalFee =
       chosenDelivery === 'postal_delivery' ? Number(service.postalFeeAmount) || 0 : 0;
     const totalFee = baseFee + postalFee;
+    const approvalFlow = normalizeApprovalFlow(
+      Array.isArray(req.body?.approvalFlow) && req.body.approvalFlow.length > 0
+        ? req.body.approvalFlow
+        : service.approvalFlow
+    );
 
-    const initialStatus = totalFee > 0 ? 'pending_payment' : 'submitted';
+    // 6b. Tự động gắn chữ ký điện tử của Sinh viên (ưu tiên chữ ký tải trực tiếp hoặc chữ ký đã lưu sẵn trong hồ sơ)
+    let studentSignatureUrl = '';
+    let studentSignatureHash = '';
+    let studentSignedAt = null;
+    let studentSignatureDataUri = '';
+
+    const inlineSigB64 = String(req.body?.signatureBase64 || '').trim();
+    if (inlineSigB64) {
+      const uploadedSig = saveBase64Upload({
+        base64Data: inlineSigB64,
+        subFolder: 'signatures',
+        maxBytes: 2 * 1024 * 1024,
+      });
+      studentSignatureUrl = uploadedSig.fileUrl;
+      studentSignatureDataUri = inlineSigB64.startsWith('data:image/') ? inlineSigB64 : uploadedSig.fileUrl;
+      studentSignatureHash = computeSignatureHash({
+        userId: req.user?.id || finalNationalId,
+        username: finalUsername,
+        base64Data: inlineSigB64,
+      });
+      studentSignedAt = new Date();
+    } else if (req.user) {
+      const savedSig = await UserSignature.findOne({
+        where: { userId: req.user.id, isActive: true },
+      });
+      if (savedSig) {
+        studentSignatureUrl = savedSig.signatureUrl;
+        studentSignatureDataUri = savedSig.signatureDataUri || savedSig.signatureUrl;
+        studentSignatureHash = savedSig.signatureHash || '';
+        studentSignedAt = new Date();
+      }
+    }
+
+    // Tự động lấy tên Khoa từ SQL Server nếu SV chưa có trường department
+    let resolvedFaculty = String(req.user?.department || studentFaculty || '').trim();
+    if (!resolvedFaculty && req.user?.tuafStudentId) {
+      try {
+        const pool = await getPool();
+        const currSummary = await tuafQueries.getStudentCurriculumSummary(pool, req.user.tuafStudentId);
+        if (currSummary?.facultyName) resolvedFaculty = currSummary.facultyName;
+      } catch (_e) {}
+    }
+
+    const initialStatus = computeInitialStatusAfterStudentSubmit({ approvalFlow, totalFee });
     const initialPaymentStatus = totalFee > 0 ? 'unpaid' : 'not_required';
 
     // 7. Tính SLA Deadline (chỉ tính giờ hành chính T2-T6, trừ T7 & CN)
     const submittedAt = new Date();
     const deadlineAt = calculateBusinessDeadline(submittedAt, service.slaHours || 24);
     const requestCode = await generateNextRequestCode();
+    const verifyQrCode = generateVerifyQrCode();
 
     const created = await ServiceRequest.create({
       requestCode,
       serviceId: service.id,
+      serviceCode: service.code,
       serviceName: service.name,
       studentUserId: req.user ? req.user.id : null,
       studentUsername: finalUsername || null,
@@ -715,12 +783,16 @@ router.post('/requests', optionalAuth, async (req, res) => {
       studentEmail: finalEmail || null,
       studentPhone: finalPhone || null,
       studentClass: resolvedClass || null,
-      studentFaculty: String(req.user?.department || studentFaculty || '').trim() || null,
+      studentFaculty: resolvedFaculty || null,
       isAlumni: isAlumniRequest,
       nationalId: finalNationalId || null,
       graduationYear: String(graduationYear || '').trim() || null,
       formData: sanitizedFormData,
       attachments: savedAttachments,
+      approvalFlow,
+      studentSignatureUrl,
+      studentSignatureHash,
+      studentSignedAt,
       deliveryMethod: chosenDelivery,
       postalAddress: chosenDelivery === 'postal_delivery' ? String(postalAddress).trim() : null,
       status: initialStatus,
@@ -731,7 +803,21 @@ router.post('/requests', optionalAuth, async (req, res) => {
       deadlineAt,
       feeAmount: totalFee,
       paymentStatus: initialPaymentStatus,
+      verifyQrCode,
     });
+
+    // Tự động tạo bản đơn điện tử đã nhúng thông tin hệ thống + chữ ký SV (không cần in/scan lại)
+    try {
+      const formArtifact = saveSignedApplicationForm({
+        request: created,
+        service,
+        signatures: { student: studentSignatureDataUri || studentSignatureUrl },
+      });
+      created.signedFormPdfUrl = formArtifact.fileUrl;
+      await created.save();
+    } catch (formErr) {
+      console.warn('⚠️ [OneStop] Không thể tạo file đơn điện tử:', formErr.message);
+    }
 
     await ServiceRequestLog.create({
       requestId: created.id,
@@ -740,15 +826,55 @@ router.post('/requests', optionalAuth, async (req, res) => {
       actorRole: isAlumniRequest ? 'alumni' : 'student',
       fromStatus: null,
       toStatus: initialStatus,
-      action: 'SUBMIT_REQUEST',
+      action: initialStatus === 'pending_gvcn' || initialStatus === 'pending_faculty'
+        ? 'REQUEST_SIGNATURES'
+        : 'SUBMIT_REQUEST',
       note:
-        totalFee > 0
+        initialStatus === 'pending_gvcn'
+          ? `SV ký điện tử và gửi xin chữ ký GVCN (#${requestCode})`
+          : initialStatus === 'pending_faculty'
+          ? `SV ký điện tử và gửi xin chữ ký Ban Chủ nhiệm Khoa (#${requestCode})`
+          : totalFee > 0
           ? `Khởi tạo hồ sơ #${requestCode} (Cần nộp lệ phí ${totalFee.toLocaleString('vi-VN')}đ)`
-          : `Nộp hồ sơ trực tuyến #${requestCode}`,
+          : `Nộp hồ sơ trực tuyến #${requestCode}${studentSignatureUrl ? ' (đã gắn chữ ký điện tử SV)' : ''}`,
     });
 
-    // 8. Thông báo cho cán bộ thụ lý nếu không vướng chờ nộp phí
-    if (initialStatus === 'submitted') {
+    // 8. Định tuyến thông báo theo đúng cấp duyệt hiện tại
+    if (initialStatus === 'pending_gvcn' && resolvedClass) {
+      // Tìm GVCN của lớp để bắn Push xin chữ ký
+      try {
+        const pool = await getPool();
+        const { sql } = require('../services/namvietConnector');
+        const gvcnRes = await pool.request()
+          .input('cls', sql.NVarChar(100), resolvedClass)
+          .query(`
+            SELECT TOP 1 gv.Id_cb
+            FROM STU_GiaoVienChuNghiem gv
+            JOIN STU_Lop l ON gv.ID_lop = l.ID_lop
+            WHERE l.Ten_lop = @cls OR l.Ma_lop = @cls
+            ORDER BY gv.Nam_hoc DESC
+          `);
+        const gvcnIdCb = gvcnRes.recordset?.[0]?.Id_cb;
+        if (gvcnIdCb) {
+          const gvcnUser = await User.findOne({
+            where: { role: { [Op.in]: ['lecturer', 'inspector'] }, tuafStudentId: { [Op.iLike]: String(gvcnIdCb) } },
+          });
+          if (gvcnUser) {
+            await enqueueUserPush({
+              userId: gvcnUser.id,
+              dedupeKey: `onestop:sign_gvcn:${requestCode}`,
+              title: `✍️ Đơn Một cửa chờ GVCN ký #${requestCode}`,
+              body: `SV ${finalFullName} (${resolvedClass}) gửi xin chữ ký thủ tục "${service.name}".`,
+              data: { requestId: created.id, requestCode, action: 'gvcn_sign' },
+            });
+          }
+        }
+      } catch (e) {
+        console.warn('⚠️ [OneStop] Không thể gửi Push xin chữ ký GVCN:', e.message);
+      }
+    } else if (initialStatus === 'pending_faculty') {
+      await notifyFacultyLeadersForRequest(created, service);
+    } else if (initialStatus === 'submitted') {
       await notifyNewRequest(created, service);
     }
 
@@ -762,9 +888,13 @@ router.post('/requests', optionalAuth, async (req, res) => {
     return res.status(201).json({
       success: true,
       message:
-        totalFee > 0
+        initialStatus === 'pending_gvcn'
+          ? 'Đã gắn chữ ký của bạn và chuyển đơn sang Giáo viên chủ nhiệm ký xác nhận!'
+          : initialStatus === 'pending_faculty'
+          ? 'Đã gắn chữ ký của bạn và chuyển đơn sang Ban Chủ nhiệm Khoa ký duyệt!'
+          : totalFee > 0
           ? 'Đăng ký hồ sơ thành công! Vui lòng quét mã VietQR để thanh toán lệ phí và tải ảnh biên lai.'
-          : 'Nộp hồ sơ thành công! Bạn có thể theo dõi tiến độ xử lý trực tuyến.',
+          : 'Nộp hồ sơ thành công! Đơn đã được gắn chữ ký điện tử và chuyển tới bộ phận phụ trách.',
       data: enrichRequestPayload(fullRequest, service),
     });
   } catch (error) {
@@ -1197,9 +1327,37 @@ router.get('/staff/my-role', authMiddleware, async (req, res) => {
     const isAssignedStaff =
       user.role === 'admin' || assignedServices.length > 0 || pendingCount > 0;
 
+    // Kiểm tra quyền Ban Chủ nhiệm Khoa (từ bảng FacultyLeaders)
+    const leaderRoles = await FacultyLeader.findAll({
+      where: {
+        isActive: true,
+        [Op.or]: [
+          { leaderUserId: user.id },
+          { leaderUsername: { [Op.iLike]: String(user.username || '') } },
+        ],
+      },
+    });
+    const isFacultyLeader = user.role === 'admin' || leaderRoles.length > 0;
+    let facultyPendingCount = 0;
+    if (isFacultyLeader) {
+      const pendingFacRows = await ServiceRequest.findAll({ where: { status: 'pending_faculty' } });
+      facultyPendingCount =
+        user.role === 'admin'
+          ? pendingFacRows.length
+          : pendingFacRows.filter((r) => isFacultyLeaderAuthorizedForFaculty(leaderRoles, r.studentFaculty)).length;
+    }
+
     return res.json({
       success: true,
       isAssignedStaff,
+      isFacultyLeader,
+      facultyLeaderRoles: leaderRoles.map((r) => ({
+        id: r.id,
+        facultyId: r.facultyId,
+        facultyName: r.facultyName,
+        roleTitle: r.roleTitle,
+      })),
+      facultyPendingCount,
       assignedServices: assignedServices.map((s) => ({
         id: s.id,
         code: s.code,
@@ -1364,6 +1522,490 @@ router.post(
     }
   }
 );
+
+/**
+ * Helper: Gửi Push Notification cho Ban Chủ nhiệm Khoa khi có hồ sơ chuyển sang trạng thái chờ Khoa ký (pending_faculty)
+ */
+async function notifyFacultyLeadersForRequest(requestRow, service) {
+  try {
+    const allLeaders = await FacultyLeader.findAll({ where: { isActive: true } });
+    const matching = allLeaders.filter((l) =>
+      isFacultyLeaderAuthorizedForFaculty([l], requestRow.studentFaculty)
+    );
+    for (const leader of matching) {
+      let targetUserId = leader.leaderUserId;
+      if (!targetUserId && leader.leaderUsername) {
+        const u = await User.findOne({
+          where: { username: { [Op.iLike]: leader.leaderUsername } },
+        });
+        if (u) targetUserId = u.id;
+      }
+      if (targetUserId) {
+        await enqueueUserPush({
+          userId: targetUserId,
+          dedupeKey: `onestop:sign_faculty:${requestRow.requestCode}:${targetUserId}`,
+          title: `✍️ Đơn Một cửa chờ BCN Khoa ký #${requestRow.requestCode}`,
+          body: `SV ${requestRow.studentFullName} (${requestRow.studentClass || ''}) — ${requestRow.serviceName || service?.name}.`,
+          data: { requestId: requestRow.id, requestCode: requestRow.requestCode, action: 'faculty_sign' },
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('⚠️ [OneStop] Lỗi gửi Push BCN Khoa:', err.message);
+  }
+}
+
+/**
+ * GET /api/services/signatures/me
+ * Lấy chữ ký điện tử đã lưu của người dùng hiện tại (SV / GVCN / BCN Khoa / Cán bộ)
+ */
+router.get('/signatures/me', authMiddleware, async (req, res) => {
+  try {
+    const sig = await UserSignature.findOne({
+      where: { userId: req.user.id, isActive: true },
+    });
+    return res.json({
+      success: true,
+      hasSignature: Boolean(sig),
+      data: sig
+        ? {
+            id: sig.id,
+            method: sig.method,
+            signatureUrl: sig.signatureUrl,
+            signatureDataUri: sig.signatureDataUri,
+            signatureHash: sig.signatureHash,
+            updatedAt: sig.updatedAt,
+          }
+        : null,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Không thể tải chữ ký cá nhân!' });
+  }
+});
+
+/**
+ * POST /api/services/signatures/me
+ * Lưu / cập nhật chữ ký điện tử (vẽ tay hoặc tải ảnh lên) gắn định danh tài khoản
+ */
+router.post('/signatures/me', authMiddleware, async (req, res) => {
+  try {
+    const { signatureBase64, method = 'draw' } = req.body || {};
+    if (!signatureBase64 || typeof signatureBase64 !== 'string') {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng vẽ chữ ký hoặc chọn ảnh chữ ký trước khi lưu!',
+      });
+    }
+    const cleanMethod = method === 'upload' ? 'upload' : 'draw';
+    const uploaded = saveBase64Upload({
+      base64Data: signatureBase64,
+      subFolder: 'signatures',
+      maxBytes: 2 * 1024 * 1024,
+    });
+    const signatureHash = computeSignatureHash({
+      userId: req.user.id,
+      username: req.user.username,
+      base64Data: signatureBase64,
+    });
+    const compactDataUri =
+      signatureBase64.startsWith('data:image/') && signatureBase64.length <= 350000
+        ? signatureBase64
+        : null;
+
+    await UserSignature.upsert({
+      userId: req.user.id,
+      username: req.user.username,
+      fullName: req.user.fullName || req.user.username,
+      role: req.user.role,
+      method: cleanMethod,
+      signatureUrl: uploaded.fileUrl,
+      signatureDataUri: compactDataUri,
+      signatureHash,
+      isActive: true,
+    });
+
+    const saved = await UserSignature.findOne({ where: { userId: req.user.id } });
+    return res.json({
+      success: true,
+      message: 'Đã lưu chữ ký điện tử gắn với tài khoản của bạn!',
+      data: {
+        id: saved.id,
+        method: saved.method,
+        signatureUrl: saved.signatureUrl,
+        signatureDataUri: saved.signatureDataUri,
+        signatureHash: saved.signatureHash,
+        updatedAt: saved.updatedAt,
+      },
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error.message || 'Không thể lưu chữ ký điện tử!',
+    });
+  }
+});
+
+/**
+ * DELETE /api/services/signatures/me
+ * Xóa mẫu chữ ký cá nhân hiện tại
+ */
+router.delete('/signatures/me', authMiddleware, async (req, res) => {
+  try {
+    await UserSignature.destroy({ where: { userId: req.user.id } });
+    return res.json({ success: true, message: 'Đã xóa mẫu chữ ký cá nhân!' });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Không thể xóa chữ ký!' });
+  }
+});
+
+/**
+ * GET /api/services/deferred-exams/opportunities
+ * Danh sách các môn SV đã hoãn thi và sắp có đợt thi tổ chức -> gợi ý 1 chạm đăng ký Thi ghép
+ */
+router.get('/deferred-exams/opportunities', authMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'student') {
+      return res.json({ success: true, data: [] });
+    }
+    const opportunities = await getStudentDeferredExamOpportunities(req.user);
+    return res.json({
+      success: true,
+      total: opportunities.length,
+      data: opportunities,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Không thể kiểm tra danh sách môn hoãn thi!' });
+  }
+});
+
+/**
+ * POST /api/services/homeroom/:idLop/requests/:requestId/sign
+ * GVCN ký duyệt (hoặc từ chối) đơn Một cửa của sinh viên lớp mình -> chuyển sang BCN Khoa hoặc Cán bộ phòng
+ */
+router.post(
+  '/homeroom/:idLop/requests/:requestId/sign',
+  authMiddleware,
+  requireHomeroomOf,
+  async (req, res) => {
+    try {
+      const { pool, idLop } = req.homeroom;
+      const approved = req.body?.approved !== false;
+      const note = String(req.body?.note || req.body?.homeroomNote || '').trim();
+
+      const requestRow = await ServiceRequest.findByPk(req.params.requestId, {
+        include: [{ model: ServiceCatalog, as: 'service' }],
+      });
+      if (!requestRow) {
+        return res.status(404).json({ success: false, message: 'Không tìm thấy hồ sơ Một cửa!' });
+      }
+      if (requestRow.status !== 'pending_gvcn') {
+        return res.status(400).json({
+          success: false,
+          message: `Hồ sơ hiện không ở trạng thái chờ GVCN ký (${requestRow.status})!`,
+        });
+      }
+
+      if (requestRow.studentUsername) {
+        const studentInClass = await tuafQueries.findStudentInClass(pool, idLop, requestRow.studentUsername);
+        if (!studentInClass) {
+          return res.status(403).json({
+            success: false,
+            message: 'Sinh viên của hồ sơ này không thuộc lớp bạn đang chủ nhiệm!',
+          });
+        }
+      }
+
+      let gvcnSigUrl = '';
+      let gvcnSigDataUri = '';
+      if (approved) {
+        const inlineSig = String(req.body?.signatureBase64 || '').trim();
+        if (inlineSig) {
+          const uploaded = saveBase64Upload({ base64Data: inlineSig, subFolder: 'signatures', maxBytes: 2 * 1024 * 1024 });
+          gvcnSigUrl = uploaded.fileUrl;
+          gvcnSigDataUri = inlineSig.startsWith('data:image/') ? inlineSig : uploaded.fileUrl;
+        } else {
+          const savedSig = await UserSignature.findOne({ where: { userId: req.user.id, isActive: true } });
+          if (!savedSig) {
+            return res.status(400).json({
+              success: false,
+              message: 'Thầy/Cô chưa tạo chữ ký điện tử trong Hồ sơ! Vui lòng vẽ hoặc tải ảnh chữ ký trước khi ký duyệt.',
+            });
+          }
+          gvcnSigUrl = savedSig.signatureUrl;
+          gvcnSigDataUri = savedSig.signatureDataUri || savedSig.signatureUrl;
+        }
+      }
+
+      const prevStatus = requestRow.status;
+      const nextStatus = computeNextStatusAfterGvcnSign({
+        approvalFlow: requestRow.approvalFlow,
+        totalFee: requestRow.feeAmount,
+        approved,
+      });
+
+      const teacherName = req.user.fullName || req.user.username;
+      requestRow.status = nextStatus;
+      requestRow.homeroomNote = note || (approved ? 'Đồng ý xác nhận' : 'Từ chối xác nhận');
+      requestRow.homeroomNotedBy = teacherName;
+      requestRow.homeroomNotedAt = new Date();
+      if (approved) {
+        requestRow.gvcnSignatureUrl = gvcnSigUrl;
+        requestRow.gvcnSignedBy = teacherName;
+        requestRow.gvcnSignedAt = new Date();
+      }
+
+      // Cập nhật lại bản đơn điện tử đã nhúng chữ ký SV + GVCN
+      try {
+        const studentSig = requestRow.studentUserId
+          ? await UserSignature.findOne({ where: { userId: requestRow.studentUserId, isActive: true } })
+          : null;
+        const formArtifact = saveSignedApplicationForm({
+          request: requestRow,
+          service: requestRow.service,
+          signatures: {
+            student: studentSig?.signatureDataUri || requestRow.studentSignatureUrl,
+            gvcn: gvcnSigDataUri || gvcnSigUrl,
+          },
+        });
+        requestRow.signedFormPdfUrl = formArtifact.fileUrl;
+      } catch (_e) {}
+
+      await requestRow.save();
+
+      await ServiceRequestLog.create({
+        requestId: requestRow.id,
+        actorId: req.user.id,
+        actorName: `GVCN ${teacherName}`,
+        actorRole: 'staff',
+        fromStatus: prevStatus,
+        toStatus: nextStatus,
+        action: approved ? 'GVCN_SIGNED' : 'GVCN_REJECTED',
+        note: approved
+          ? `[GVCN đã ký xác nhận] ${note || 'Đồng ý chuyển tiếp'}`
+          : `[GVCN từ chối] ${note || 'Chưa đủ điều kiện xác nhận'}`,
+      });
+
+      if (nextStatus === 'pending_faculty') {
+        await notifyFacultyLeadersForRequest(requestRow, requestRow.service);
+      } else if (nextStatus === 'submitted') {
+        await notifyNewRequest(requestRow, requestRow.service);
+      }
+      await notifyStudentStatusUpdate(requestRow, requestRow.service, requestRow.homeroomNote);
+
+      return res.json({
+        success: true,
+        message: approved
+          ? nextStatus === 'pending_faculty'
+            ? 'GVCN đã ký xác nhận và chuyển đơn sang Ban Chủ nhiệm Khoa!'
+            : 'GVCN đã ký xác nhận và chuyển đơn tới Cán bộ phòng ban phụ trách!'
+          : 'Đã từ chối đơn và thông báo tới sinh viên!',
+        data: enrichRequestPayload(requestRow, requestRow.service),
+      });
+    } catch (error) {
+      console.error('❌ [OneStop] POST /homeroom/:idLop/requests/:requestId/sign error:', error.message);
+      return res.status(500).json({ success: false, message: 'Lỗi xử lý ký duyệt GVCN!' });
+    }
+  }
+);
+
+/**
+ * GET /api/services/faculty/requests
+ * Ban Chủ nhiệm Khoa xem danh sách hồ sơ chờ ký duyệt hoặc đã ký của Khoa mình
+ */
+router.get('/faculty/requests', authMiddleware, async (req, res) => {
+  try {
+    const user = req.user;
+    if (!['lecturer', 'inspector', 'admin'].includes(user.role)) {
+      return res.status(403).json({ success: false, message: 'Chức năng chỉ dành cho Ban Chủ nhiệm Khoa!' });
+    }
+
+    const leaderRoles = await FacultyLeader.findAll({
+      where: {
+        isActive: true,
+        [Op.or]: [
+          { leaderUserId: user.id },
+          { leaderUsername: { [Op.iLike]: String(user.username || '') } },
+        ],
+      },
+    });
+    if (user.role !== 'admin' && leaderRoles.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản chưa được phân quyền Ban Chủ nhiệm Khoa!',
+      });
+    }
+
+    const statusFilter = req.query.status ? String(req.query.status).trim() : null;
+    const where = statusFilter
+      ? { status: statusFilter }
+      : {
+          [Op.or]: [
+            { status: 'pending_faculty' },
+            { facultySignedAt: { [Op.ne]: null } },
+          ],
+        };
+
+    const rows = await ServiceRequest.findAll({
+      where,
+      include: [
+        { model: ServiceCatalog, as: 'service' },
+        { model: ServiceRequestLog, as: 'logs', separate: true, order: [['createdAt', 'ASC']] },
+      ],
+      order: [['updatedAt', 'DESC']],
+      limit: 100,
+    });
+
+    const filtered =
+      user.role === 'admin'
+        ? rows
+        : rows.filter((r) => isFacultyLeaderAuthorizedForFaculty(leaderRoles, r.studentFaculty));
+
+    return res.json({
+      success: true,
+      faculties: leaderRoles.map((l) => l.facultyName),
+      total: filtered.length,
+      data: filtered.map((r) => enrichRequestPayload(r, r.service)),
+    });
+  } catch (error) {
+    console.error('❌ [OneStop] GET /faculty/requests error:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể tải danh sách hồ sơ của Khoa!' });
+  }
+});
+
+/**
+ * POST /api/services/faculty/requests/:requestId/sign
+ * Ban Chủ nhiệm Khoa ký duyệt (hoặc từ chối) -> gắn đủ 3 chữ ký vào đơn & chuyển Cán bộ phòng ban phụ trách
+ */
+router.post('/faculty/requests/:requestId/sign', authMiddleware, async (req, res) => {
+  try {
+    const user = req.user;
+    if (!['lecturer', 'inspector', 'admin'].includes(user.role)) {
+      return res.status(403).json({ success: false, message: 'Chức năng chỉ dành cho Ban Chủ nhiệm Khoa!' });
+    }
+
+    const leaderRoles = await FacultyLeader.findAll({
+      where: {
+        isActive: true,
+        [Op.or]: [
+          { leaderUserId: user.id },
+          { leaderUsername: { [Op.iLike]: String(user.username || '') } },
+        ],
+      },
+    });
+    if (user.role !== 'admin' && leaderRoles.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản chưa được phân quyền Ban Chủ nhiệm Khoa!',
+      });
+    }
+
+    const requestRow = await ServiceRequest.findByPk(req.params.requestId, {
+      include: [{ model: ServiceCatalog, as: 'service' }],
+    });
+    if (!requestRow) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy hồ sơ!' });
+    }
+    if (requestRow.status !== 'pending_faculty') {
+      return res.status(400).json({
+        success: false,
+        message: `Hồ sơ hiện không ở trạng thái chờ Ban Chủ nhiệm Khoa ký (${requestRow.status})!`,
+      });
+    }
+    if (user.role !== 'admin' && !isFacultyLeaderAuthorizedForFaculty(leaderRoles, requestRow.studentFaculty)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Bạn không có thẩm quyền ký duyệt hồ sơ thuộc Khoa khác!',
+      });
+    }
+
+    const approved = req.body?.approved !== false;
+    const note = String(req.body?.note || req.body?.facultyNote || '').trim();
+    let facSigUrl = '';
+    let facSigDataUri = '';
+
+    if (approved) {
+      const inlineSig = String(req.body?.signatureBase64 || '').trim();
+      if (inlineSig) {
+        const uploaded = saveBase64Upload({ base64Data: inlineSig, subFolder: 'signatures', maxBytes: 2 * 1024 * 1024 });
+        facSigUrl = uploaded.fileUrl;
+        facSigDataUri = inlineSig.startsWith('data:image/') ? inlineSig : uploaded.fileUrl;
+      } else {
+        const savedSig = await UserSignature.findOne({ where: { userId: user.id, isActive: true } });
+        if (!savedSig) {
+          return res.status(400).json({
+            success: false,
+            message: 'Thầy/Cô chưa tạo chữ ký điện tử trong Hồ sơ! Vui lòng lưu chữ ký trước khi phê duyệt.',
+          });
+        }
+        facSigUrl = savedSig.signatureUrl;
+        facSigDataUri = savedSig.signatureDataUri || savedSig.signatureUrl;
+      }
+    }
+
+    const prevStatus = requestRow.status;
+    const nextStatus = computeNextStatusAfterFacultySign({
+      totalFee: requestRow.feeAmount,
+      approved,
+    });
+    const leaderName = user.fullName || user.username;
+
+    requestRow.status = nextStatus;
+    requestRow.facultyNote = note || (approved ? 'Ban Chủ nhiệm Khoa nhất trí phê duyệt' : 'Từ chối phê duyệt');
+    if (approved) {
+      requestRow.facultySignatureUrl = facSigUrl;
+      requestRow.facultySignedBy = leaderName;
+      requestRow.facultySignedAt = new Date();
+    }
+
+    // Sinh lại bản đơn điện tử đã nhúng đầy đủ chữ ký SV + GVCN + BCN Khoa
+    try {
+      const studentSig = requestRow.studentUserId
+        ? await UserSignature.findOne({ where: { userId: requestRow.studentUserId, isActive: true } })
+        : null;
+      const formArtifact = saveSignedApplicationForm({
+        request: requestRow,
+        service: requestRow.service,
+        signatures: {
+          student: studentSig?.signatureDataUri || requestRow.studentSignatureUrl,
+          gvcn: requestRow.gvcnSignatureUrl,
+          faculty: facSigDataUri || facSigUrl,
+        },
+      });
+      requestRow.signedFormPdfUrl = formArtifact.fileUrl;
+    } catch (_e) {}
+
+    await requestRow.save();
+
+    await ServiceRequestLog.create({
+      requestId: requestRow.id,
+      actorId: user.id,
+      actorName: `BCN Khoa - ${leaderName}`,
+      actorRole: 'staff',
+      fromStatus: prevStatus,
+      toStatus: nextStatus,
+      action: approved ? 'FACULTY_SIGNED' : 'FACULTY_REJECTED',
+      note: approved
+        ? `[BCN Khoa đã ký phê duyệt] ${note || 'Chuyển phòng ban phụ trách xử lý'}`
+        : `[BCN Khoa từ chối] ${note || 'Không đạt yêu cầu'}`,
+    });
+
+    if (nextStatus === 'submitted') {
+      await notifyNewRequest(requestRow, requestRow.service);
+    }
+    await notifyStudentStatusUpdate(requestRow, requestRow.service, requestRow.facultyNote);
+
+    return res.json({
+      success: true,
+      message: approved
+        ? 'Ban Chủ nhiệm Khoa đã ký duyệt và chuyển hồ sơ tới Cán bộ phòng ban phụ trách!'
+        : 'Đã từ chối hồ sơ và gửi thông báo tới sinh viên!',
+      data: enrichRequestPayload(requestRow, requestRow.service),
+    });
+  } catch (error) {
+    console.error('❌ [OneStop] POST /faculty/requests/:requestId/sign error:', error.message);
+    return res.status(500).json({ success: false, message: 'Lỗi xử lý ký duyệt Ban Chủ nhiệm Khoa!' });
+  }
+});
 
 /**
  * GET /api/services/staff/requests
@@ -2371,6 +3013,130 @@ adminRouter.post('/requests/:id/directive', async (req, res) => {
       success: false,
       message: 'Lỗi lưu ý kiến chỉ đạo!',
     });
+  }
+});
+
+/**
+ * GET /api/admin/services/faculty-leaders
+ * Lấy danh sách cấu hình Ban Chủ nhiệm Khoa (phục vụ cả ký duyệt Một cửa & Cảnh báo tốt nghiệp)
+ */
+adminRouter.get('/faculty-leaders', async (_req, res) => {
+  try {
+    const leaders = await FacultyLeader.findAll({
+      order: [['facultyName', 'ASC'], ['roleTitle', 'ASC']],
+    });
+    let faculties = [];
+    try {
+      const pool = await getPool();
+      const fRes = await pool.request().query('SELECT ID_khoa AS facultyId, Ten_khoa AS facultyName FROM dmKhoa WHERE ISNULL(isActive, 1) = 1 ORDER BY Ten_khoa');
+      faculties = (fRes.recordset || []).map((f) => ({
+        facultyId: Number(f.facultyId),
+        facultyName: String(f.facultyName || '').trim(),
+      }));
+    } catch (_e) {}
+
+    return res.json({ success: true, data: leaders, faculties });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Không thể tải danh sách Ban Chủ nhiệm Khoa!' });
+  }
+});
+
+/**
+ * POST /api/admin/services/faculty-leaders
+ * Thêm hoặc cập nhật thành viên Ban Chủ nhiệm Khoa
+ */
+adminRouter.post('/faculty-leaders', async (req, res) => {
+  try {
+    const {
+      facultyId = null,
+      facultyName,
+      leaderUsername,
+      leaderFullName = '',
+      leaderEmail = '',
+      roleTitle = 'Trưởng khoa',
+    } = req.body || {};
+
+    if (!String(facultyName || '').trim() || !String(leaderUsername || '').trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vui lòng nhập đầy đủ Tên khoa và Mã tài khoản (username / Ma_cb) của Trưởng/Phó khoa!',
+      });
+    }
+
+    const cleanUsername = String(leaderUsername).trim();
+    const cleanFaculty = String(facultyName).trim();
+    const matchedUser = await User.findOne({
+      where: { username: { [Op.iLike]: cleanUsername } },
+    });
+
+    const [row] = await FacultyLeader.upsert({
+      facultyId: facultyId ? parseInt(facultyId, 10) : null,
+      facultyName: cleanFaculty,
+      leaderUserId: matchedUser?.id || null,
+      leaderUsername: cleanUsername,
+      leaderFullName: String(leaderFullName || matchedUser?.fullName || cleanUsername).trim(),
+      leaderEmail: String(leaderEmail || '').trim(),
+      roleTitle: String(roleTitle || 'Trưởng khoa').trim(),
+      isActive: true,
+    });
+
+    return res.json({
+      success: true,
+      message: `Đã lưu cấu hình ${roleTitle} cho ${cleanFaculty}!`,
+      data: row,
+    });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error.message || 'Lỗi lưu cấu hình BCN Khoa!' });
+  }
+});
+
+/**
+ * DELETE /api/admin/services/faculty-leaders/:id
+ */
+adminRouter.delete('/faculty-leaders/:id', async (req, res) => {
+  try {
+    const deleted = await FacultyLeader.destroy({ where: { id: req.params.id } });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: 'Không tìm thấy bản ghi BCN Khoa!' });
+    }
+    return res.json({ success: true, message: 'Đã xóa phân quyền Ban Chủ nhiệm Khoa!' });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi xóa cấu hình BCN Khoa!' });
+  }
+});
+
+/**
+ * POST /api/admin/services/deferred-exams/scan
+ * Kích hoạt quét thủ công sinh viên hoãn thi khớp đợt thi sắp tới -> Push đăng ký Thi ghép
+ */
+adminRouter.post('/deferred-exams/scan', async (_req, res) => {
+  try {
+    const result = await scanAndNotifyDeferredExams();
+    return res.json({
+      success: true,
+      message: `Đã quét ${result.scannedStudents} SV: tìm thấy ${result.opportunitiesFound} cơ hội thi ghép, xếp hàng ${result.pushesQueued} Push.`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi quét dữ liệu hoãn thi!' });
+  }
+});
+
+/**
+ * POST /api/admin/services/retake-classes/scan
+ * Kích hoạt quét thủ công sinh viên nợ điểm F trùng môn sắp mở lớp ĐKHP -> Push thông báo SV
+ */
+adminRouter.post('/retake-classes/scan', async (_req, res) => {
+  try {
+    const { scanAndNotifyRetakeClasses } = require('../services/retakeClassAlertService');
+    const result = await scanAndNotifyRetakeClasses();
+    return res.json({
+      success: true,
+      message: `Đã quét ${result.scannedStudents} SV: ${result.matchedStudents} SV có môn điểm F chuẩn bị mở lớp, xếp hàng ${result.pushesQueued} Push.`,
+      data: result,
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, message: 'Lỗi quét lớp mở môn điểm F!' });
   }
 });
 

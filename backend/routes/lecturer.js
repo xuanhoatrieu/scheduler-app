@@ -4,12 +4,24 @@ const { Op } = require('sequelize');
 const authMiddleware = require('../middleware/auth');
 const Schedule = require('../models/Schedule');
 const Attendance = require('../models/Attendance');
+const AttendanceSession = require('../models/AttendanceSession');
 const StudentAttendance = require('../models/StudentAttendance');
 const HomeroomNotification = require('../models/HomeroomNotification');
 const User = require('../models/User');
 const tuafQueries = require('../services/tuafQueries');
 const financeReader = require('../services/financeReader');
 const { getPool, sql } = require('../services/namvietConnector');
+const {
+  parseSessionPeriodCount,
+  resolveCourseTotalPeriods,
+  normalizeRecordPeriods,
+  computeStudentCumulativeAttendance
+} = require('../utils/attendanceThreshold');
+const {
+  buildClassAttendanceMatrix,
+  exportClassAttendanceXlsx,
+  dispatchAttendancePushNotifications
+} = require('../services/lecturerAttendanceService');
 const {
   createLecturerAccess,
   isValidStudentCode,
@@ -203,7 +215,7 @@ router.get('/exams/candidates', authMiddleware, requireLecturer, async (req, res
 
 /**
  * @route   GET /api/lecturer/attendance
- * @desc    Lấy dữ liệu điểm danh đã lưu của 1 buổi học
+ * @desc    Lấy dữ liệu điểm danh đã lưu của 1 buổi học kèm lũy kế % nghỉ (ngưỡng 20%) của từng SV
  * @access  Private (JWT, role=lecturer)
  */
 router.get('/attendance', authMiddleware, async (req, res) => {
@@ -213,17 +225,58 @@ router.get('/attendance', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Thiếu scheduleId hoặc date!' });
     }
 
-    const attendanceRecords = await StudentAttendance.findAll({
-      where: { scheduleId, date },
-      order: [['studentClass', 'ASC'], ['studentCode', 'ASC']]
-    });
+    const schedule = await Schedule.findByPk(scheduleId);
+    const idLopTc = req.query.idLopTc
+      ? parseInt(req.query.idLopTc, 10)
+      : (schedule?.idLopTc ? parseInt(schedule.idLopTc, 10) : null);
+
+    let totalCoursePeriods = resolveCourseTotalPeriods({ credits: schedule?.credits || 3 });
+    if (idLopTc && Number.isInteger(idLopTc) && idLopTc > 0) {
+      try {
+        const pool = await getPool();
+        const meta = await tuafQueries.getClassCourseMetadata(pool, idLopTc);
+        if (meta) totalCoursePeriods = resolveCourseTotalPeriods(meta);
+      } catch (e) {
+        // fallback by credits
+      }
+    }
+
+    const [session, attendanceRecords] = await Promise.all([
+      AttendanceSession.findOne({ where: { scheduleId, date } }),
+      StudentAttendance.findAll({
+        where: { scheduleId, date },
+        order: [['studentClass', 'ASC'], ['studentCode', 'ASC']]
+      })
+    ]);
+
+    const sessionPeriods = session?.sessionPeriods || parseSessionPeriodCount(schedule?.periodText, 3);
+    const effectiveTotalPeriods = session?.totalCoursePeriods || totalCoursePeriods;
+
+    // Tính lũy kế % nghỉ cho từng SV trên toàn bộ các buổi đã điểm danh của lớp học phần này
+    const allClassWhere = idLopTc ? { idLopTc } : { scheduleId };
+    const allClassRecords = await StudentAttendance.findAll({ where: allClassWhere });
+    const byStudent = new Map();
+    for (const r of allClassRecords) {
+      if (!byStudent.has(r.studentCode)) byStudent.set(r.studentCode, []);
+      byStudent.get(r.studentCode).push(r);
+    }
+    const cumulativeByStudent = {};
+    for (const [stuCode, recs] of byStudent.entries()) {
+      cumulativeByStudent[stuCode] = computeStudentCumulativeAttendance(recs, effectiveTotalPeriods);
+    }
 
     res.json({
       success: true,
       scheduleId,
+      idLopTc,
       date,
+      sessionPeriods,
+      totalCoursePeriods: effectiveTotalPeriods,
+      lateDefaultPeriods: session?.lateDefaultPeriods ?? 1,
+      session: session || null,
       totalRecords: attendanceRecords.length,
-      data: attendanceRecords
+      data: attendanceRecords,
+      cumulativeByStudent
     });
   } catch (error) {
     console.error('❌ [API GET /lecturer/attendance] Lỗi:', error.message);
@@ -233,7 +286,9 @@ router.get('/attendance', authMiddleware, async (req, res) => {
 
 /**
  * @route   POST /api/lecturer/attendance
- * @desc    Lưu điểm danh sinh viên buổi học + TỰ ĐỘNG BÁO CHO GVCN NẾU CÓ SV VẮNG/MUỘN
+ * @desc    Lưu điểm danh SV vào bảng riêng (AttendanceSessions + StudentAttendances),
+ *          tính ngưỡng 20% theo tiết nghỉ (gồm cả vắng có phép & tiết muộn nếu GV tính),
+ *          và TỰ ĐỘNG GỬI THÔNG BÁO (In-App + Push) tới GVCN VÀ chính SV bị điểm danh.
  * @access  Private (JWT, role=lecturer)
  */
 router.post('/attendance', authMiddleware, async (req, res) => {
@@ -242,102 +297,232 @@ router.post('/attendance', authMiddleware, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Chức năng chỉ dành cho Giảng viên!' });
     }
 
-    const { scheduleId, date, classCode, courseName, records } = req.body;
+    const {
+      scheduleId,
+      idLopTc: bodyIdLopTc,
+      date,
+      classCode,
+      courseName,
+      periodText: bodyPeriodText,
+      sessionPeriods: bodySessionPeriods,
+      lateDefaultPeriods: bodyLateDefault,
+      records
+    } = req.body;
+
     if (!scheduleId || !date || !Array.isArray(records) || records.length === 0) {
       return res.status(400).json({ success: false, message: 'Dữ liệu điểm danh không hợp lệ!' });
     }
 
-    // 1. Lưu/Cập nhật từng bản ghi điểm danh vào PostgreSQL
-    const savedRecords = [];
-    for (const item of records) {
-      const [record] = await StudentAttendance.upsert({
-        scheduleId,
-        date,
-        classCode: classCode || '',
-        courseName: courseName || '',
-        studentCode: item.studentCode,
+    const schedule = await Schedule.findByPk(scheduleId);
+    const resolvedIdLopTc = bodyIdLopTc
+      ? parseInt(bodyIdLopTc, 10)
+      : (schedule?.idLopTc ? parseInt(schedule.idLopTc, 10) : null);
+    const resolvedCourseName = courseName || schedule?.courseName || 'Học phần';
+    const resolvedClassCode = classCode || schedule?.classCode || '';
+    const resolvedPeriodText = bodyPeriodText || schedule?.periodText || '';
+    const sessionPeriods =
+      bodySessionPeriods != null && parseInt(bodySessionPeriods, 10) > 0
+        ? Math.min(12, parseInt(bodySessionPeriods, 10))
+        : parseSessionPeriodCount(resolvedPeriodText, 3);
+    const lateDefaultPeriods =
+      bodyLateDefault != null && parseInt(bodyLateDefault, 10) >= 0
+        ? Math.min(sessionPeriods, parseInt(bodyLateDefault, 10))
+        : 1;
+
+    // Tra tổng số tiết học phần từ SQL Server (fallback theo credits)
+    let totalCoursePeriods = resolveCourseTotalPeriods({ credits: schedule?.credits || 3 });
+    let pool = null;
+    try {
+      pool = await getPool();
+      if (resolvedIdLopTc && Number.isInteger(resolvedIdLopTc) && resolvedIdLopTc > 0) {
+        const meta = await tuafQueries.getClassCourseMetadata(pool, resolvedIdLopTc);
+        if (meta) totalCoursePeriods = resolveCourseTotalPeriods(meta);
+      }
+    } catch (poolErr) {
+      console.warn('⚠️ [Attendance] Không thể tra cứu metadata từ SQL Server:', poolErr.message);
+    }
+
+    // 1. Chuẩn hóa từng bản ghi theo số tiết nghỉ / tiết đi muộn
+    const normalizedItems = records.map((item) => {
+      const norm = normalizeRecordPeriods(item, sessionPeriods, lateDefaultPeriods);
+      return {
+        studentCode: String(item.studentCode || '').trim(),
         studentName: item.studentName || '',
         studentClass: item.studentClass || '',
-        status: item.status || 'present',
         note: item.note || '',
+        ...norm
+      };
+    }).filter((x) => Boolean(x.studentCode));
+
+    const presentCount = normalizedItems.filter((r) => r.status === 'present').length;
+    const absentCount = normalizedItems.filter((r) => r.status === 'absent').length;
+    const excusedCount = normalizedItems.filter((r) => r.status === 'excused').length;
+    const lateCount = normalizedItems.filter((r) => r.status === 'late').length;
+
+    // 2. Lưu/Cập nhật phiên điểm danh vào bảng riêng AttendanceSessions
+    const [sessionRow] = await AttendanceSession.upsert({
+      scheduleId,
+      idLopTc: resolvedIdLopTc,
+      classCode: resolvedClassCode,
+      courseName: resolvedCourseName,
+      date,
+      periodText: resolvedPeriodText,
+      sessionPeriods,
+      totalCoursePeriods,
+      lateDefaultPeriods,
+      lecturerId: req.user.id,
+      lecturerName: req.user.fullName || req.user.username,
+      totalStudents: normalizedItems.length,
+      presentCount,
+      absentCount,
+      excusedCount,
+      lateCount
+    });
+    const sessionRecord =
+      sessionRow || (await AttendanceSession.findOne({ where: { scheduleId, date } }));
+
+    // 3. Lưu/Cập nhật từng bản ghi chi tiết điểm danh sinh viên vào StudentAttendances
+    const savedRecords = [];
+    for (const item of normalizedItems) {
+      const [record] = await StudentAttendance.upsert({
+        scheduleId,
+        sessionId: sessionRecord?.id || null,
+        idLopTc: resolvedIdLopTc,
+        date,
+        classCode: resolvedClassCode,
+        courseName: resolvedCourseName,
+        studentCode: item.studentCode,
+        studentName: item.studentName,
+        studentClass: item.studentClass,
+        status: item.status,
+        sessionPeriods: item.sessionPeriods,
+        absentPeriods: item.absentPeriods,
+        latePeriods: item.latePeriods,
+        note: item.note,
         lecturerId: req.user.id
       });
       savedRecords.push(record);
     }
 
-    // 2. TỰ ĐỘNG THÔNG BÁO CHO GVCN NẾU CÓ SINH VIÊN VẮNG HOẶC ĐI MUỘN HOẶC CÓ PHÉP
-    const abnormalStudents = records.filter(r => ['absent', 'late', 'excused'].includes(r.status));
-    
+    // 4. Tính lại lũy kế chuyên cần & ngưỡng cảnh báo 15% / 20% cho toàn bộ SV trong lớp học phần
+    const allClassRecords = await StudentAttendance.findAll({
+      where: resolvedIdLopTc ? { idLopTc: resolvedIdLopTc } : { scheduleId }
+    });
+    const byStudentRecs = new Map();
+    for (const r of allClassRecords) {
+      if (!byStudentRecs.has(r.studentCode)) byStudentRecs.set(r.studentCode, []);
+      byStudentRecs.get(r.studentCode).push(r);
+    }
+    const cumulativeByStudent = {};
+    const warningStudents = [];
+    for (const item of normalizedItems) {
+      const cum = computeStudentCumulativeAttendance(
+        byStudentRecs.get(item.studentCode) || [],
+        totalCoursePeriods
+      );
+      cumulativeByStudent[item.studentCode] = cum;
+      if (cum.warningLevel === 'warning' || cum.warningLevel === 'critical') {
+        warningStudents.push({
+          studentCode: item.studentCode,
+          studentName: item.studentName,
+          studentClass: item.studentClass,
+          ...cum
+        });
+      }
+    }
+
+    if (sessionRecord && typeof sessionRecord.update === 'function') {
+      await sessionRecord.update({ warningCount: warningStudents.length }).catch(() => {});
+    }
+
+    // 5. TỰ ĐỘNG THÔNG BÁO CHO GVCN & CHÍNH SINH VIÊN BỊ ĐIỂM DANH (VẮNG / CÓ PHÉP / ĐI MUỘN)
+    const abnormalStudents = normalizedItems.filter((r) => ['absent', 'late', 'excused'].includes(r.status));
+    const gvcnGroupsForPush = [];
+    let pushSummary = { studentPushCount: 0, gvcnPushCount: 0 };
+
     if (abnormalStudents.length > 0) {
       try {
-        const pool = await getPool();
-        const schedule = await Schedule.findByPk(scheduleId);
-
-        // Lấy thông tin lớp chủ nhiệm & GVCN thực tế cho từng sinh viên bất thường từ SQL Server
-        const studentCodes = abnormalStudents.map(s => s.studentCode).filter(Boolean);
+        if (!pool) pool = await getPool();
+        const studentCodes = abnormalStudents.map((s) => s.studentCode).filter(Boolean);
         const studentInfoMap = new Map();
 
-        if (studentCodes.length > 0) {
-          const codeList = studentCodes.map(c => `'${c.replace(/'/g, '')}'`).join(',');
-          const stuClassRes = await pool.request().query(`
-            SELECT
-              sv.Ma_sv,
-              l.ID_lop AS idLop,
-              COALESCE(l.Ten_lop, l.Ma_lop, '') AS homeroomClassName,
-              gv.Id_cb AS gvcnIdCb
-            FROM STU_HoSoSinhVien sv
-            LEFT JOIN (
-              SELECT dsl.ID_sv, MAX(dsl.ID_lop) AS ID_lop
-              FROM STU_DanhSach dsl
-              WHERE ISNULL(dsl.Trang_thai, 0) = 0
-              GROUP BY dsl.ID_sv
-            ) dsl ON sv.ID_sv = dsl.ID_sv
-            LEFT JOIN STU_Lop l ON dsl.ID_lop = l.ID_lop
-            LEFT JOIN STU_GiaoVienChuNghiem gv ON l.ID_lop = gv.ID_lop
-            WHERE sv.Ma_sv IN (${codeList})
-            ORDER BY gv.Nam_hoc DESC
-          `);
+        if (studentCodes.length > 0 && pool) {
+          const safeCodes = studentCodes.filter((c) => /^[A-Za-z0-9._-]+$/.test(c));
+          if (safeCodes.length > 0) {
+            const reqSql = pool.request();
+            const placeholders = safeCodes.map((c, idx) => {
+              const pName = `sc${idx}`;
+              reqSql.input(pName, sql.NVarChar(50), c);
+              return `@${pName}`;
+            });
+            const stuClassRes = await reqSql.query(`
+              SELECT
+                sv.Ma_sv,
+                l.ID_lop AS idLop,
+                COALESCE(l.Ten_lop, l.Ma_lop, '') AS homeroomClassName,
+                gv.Id_cb AS gvcnIdCb
+              FROM STU_HoSoSinhVien sv
+              LEFT JOIN (
+                SELECT dsl.ID_sv, MAX(dsl.ID_lop) AS ID_lop
+                FROM STU_DanhSach dsl
+                WHERE ISNULL(dsl.Trang_thai, 0) = 0
+                GROUP BY dsl.ID_sv
+              ) dsl ON sv.ID_sv = dsl.ID_sv
+              LEFT JOIN STU_Lop l ON dsl.ID_lop = l.ID_lop
+              LEFT JOIN STU_GiaoVienChuNghiem gv ON l.ID_lop = gv.ID_lop
+              WHERE sv.Ma_sv IN (${placeholders.join(',')})
+              ORDER BY gv.Nam_hoc DESC
+            `);
 
-          for (const row of stuClassRes.recordset) {
-            if (!studentInfoMap.has(row.Ma_sv)) {
-              studentInfoMap.set(row.Ma_sv, row);
+            for (const row of stuClassRes.recordset || []) {
+              if (!studentInfoMap.has(row.Ma_sv)) {
+                studentInfoMap.set(row.Ma_sv, row);
+              }
             }
           }
         }
 
-        // Nhóm SV theo lớp sinh hoạt thực tế
+        // Nhóm SV bất thường theo lớp sinh hoạt thực tế kèm thông tin lũy kế %
         const byClass = {};
         for (const s of abnormalStudents) {
           const info = studentInfoMap.get(s.studentCode);
           const cls = (info?.homeroomClassName || s.studentClass || 'Chưa rõ').trim();
-          s.studentClass = cls;
+          const cum = cumulativeByStudent[s.studentCode] || null;
           if (!byClass[cls]) {
             byClass[cls] = {
               gvcnIdCb: info?.gvcnIdCb,
               students: []
             };
           }
-          byClass[cls].students.push(s);
+          byClass[cls].students.push({
+            ...s,
+            studentClass: cls,
+            totalMissedPeriods: cum?.totalMissedPeriods ?? s.countedMissedPeriods,
+            totalCoursePeriods: cum?.totalCoursePeriods ?? totalCoursePeriods,
+            absencePercent: cum?.absencePercent ?? 0,
+            warningLevel: cum?.warningLevel || 'normal'
+          });
         }
 
-        // Với mỗi lớp sinh hoạt có SV vắng/muộn, tạo thông báo gửi GVCN
         for (const [homeroomClass, group] of Object.entries(byClass)) {
           const studentsList = group.students;
-          const absentCount = studentsList.filter(s => s.status === 'absent').length;
-          const lateCount = studentsList.filter(s => s.status === 'late').length;
-          const excusedCount = studentsList.filter(s => s.status === 'excused').length;
+          const clsAbsent = studentsList.filter((s) => s.status === 'absent').length;
+          const clsLate = studentsList.filter((s) => s.status === 'late').length;
+          const clsExcused = studentsList.filter((s) => s.status === 'excused').length;
+          const clsCritical = studentsList.filter((s) => s.warningLevel === 'critical').length;
+          const clsWarning = studentsList.filter((s) => s.warningLevel === 'warning').length;
 
           let tuafGvcnId = group.gvcnIdCb ? String(group.gvcnIdCb) : null;
           let homeroomTeacherUserId = null;
 
-          if (!tuafGvcnId && homeroomClass !== 'Chưa rõ') {
+          if (!tuafGvcnId && homeroomClass !== 'Chưa rõ' && pool) {
             const gvcnRes = await pool.request()
               .input('homeroomClass', sql.NVarChar(100), homeroomClass)
               .query(`
                 SELECT TOP 1 gv.Id_cb
                 FROM STU_GiaoVienChuNghiem gv
                 JOIN STU_Lop l ON gv.ID_lop = l.ID_lop
-                WHERE l.Ten_lop = @homeroomClass 
+                WHERE l.Ten_lop = @homeroomClass
                    OR l.Ma_lop = @homeroomClass
                    OR REPLACE(l.Ten_lop, ' ', '') = REPLACE(@homeroomClass, ' ', '')
                 ORDER BY gv.Nam_hoc DESC
@@ -351,9 +536,8 @@ router.post('/attendance', authMiddleware, async (req, res) => {
           if (tuafGvcnId) {
             const gvcnUser = await User.findOne({
               where: {
-                [Op.or]: [
-                  { tuafStudentId: tuafGvcnId }
-                ]
+                role: { [Op.in]: ['lecturer', 'inspector'] },
+                tuafStudentId: { [Op.iLike]: tuafGvcnId }
               }
             });
             if (gvcnUser) homeroomTeacherUserId = gvcnUser.id;
@@ -364,34 +548,151 @@ router.post('/attendance', authMiddleware, async (req, res) => {
             homeroomTeacherId: homeroomTeacherUserId,
             tuafLecturerId: tuafGvcnId,
             scheduleId,
-            courseName: courseName || schedule?.courseName || 'Học phần',
+            courseName: resolvedCourseName,
             sessionDate: date,
-            periodText: schedule?.periodText || '',
+            periodText: resolvedPeriodText,
             room: schedule?.room || '',
             courseTeacherName: req.user.fullName || req.user.username,
-            absentCount,
-            lateCount,
-            excusedCount,
+            absentCount: clsAbsent,
+            lateCount: clsLate,
+            excusedCount: clsExcused,
             studentDetails: JSON.stringify(studentsList),
             isRead: false
           });
 
-          console.log(`📢 [GVCN Alert] Đã tạo thông báo điểm danh cho lớp ${homeroomClass} (GVCN: ${tuafGvcnId}): ${absentCount} vắng, ${lateCount} muộn, ${excusedCount} phép`);
+          gvcnGroupsForPush.push({
+            homeroomClass,
+            homeroomTeacherUserId,
+            absentCount: clsAbsent,
+            lateCount: clsLate,
+            excusedCount: clsExcused,
+            criticalCount: clsCritical,
+            warningCount: clsWarning
+          });
         }
+
+        // Bắn Push đồng thời cho GVCN + từng SV bị điểm danh
+        pushSummary = await dispatchAttendancePushNotifications({
+          courseName: resolvedCourseName,
+          date,
+          idLopTc: resolvedIdLopTc,
+          abnormalStudents,
+          cumulativeByStudent,
+          gvcnGroups: gvcnGroupsForPush
+        });
       } catch (notifErr) {
-        console.error('⚠️ [Attendance Notification Warning] Không thể tạo thông báo GVCN:', notifErr.message);
+        console.error('⚠️ [Attendance Notification Warning]:', notifErr.message);
       }
     }
 
     res.json({
       success: true,
       message: 'Lưu điểm danh thành công!',
+      sessionId: sessionRecord?.id || null,
+      sessionPeriods,
+      totalCoursePeriods,
       totalSaved: savedRecords.length,
-      abnormalCount: abnormalStudents.length
+      abnormalCount: abnormalStudents.length,
+      warningCount: warningStudents.length,
+      warningStudents,
+      cumulativeByStudent,
+      notifications: {
+        gvcnClassesNotified: gvcnGroupsForPush.length,
+        gvcnPushCount: pushSummary.gvcnPushCount,
+        studentPushCount: pushSummary.studentPushCount
+      }
     });
   } catch (error) {
     console.error('❌ [API POST /lecturer/attendance] Lỗi:', error.message);
     res.status(500).json({ success: false, message: 'Lỗi lưu bảng điểm danh!', error: error.message });
+  }
+});
+
+/**
+ * @route   GET /api/lecturer/classes/:idLopTc/attendance/summary
+ * @desc    Xem ma trận tổng hợp điểm danh & danh sách SV chạm ngưỡng 15%/20% của cả lớp học phần
+ * @access  Private (JWT, role=lecturer, phụ trách lớp)
+ */
+router.get('/classes/:idLopTc/attendance/summary', authMiddleware, requireTeachingClass, async (req, res) => {
+  try {
+    const { pool, idLopTc } = req.teaching;
+    const [students, classMeta, sessions, allRecords] = await Promise.all([
+      tuafQueries.getClassStudents(pool, idLopTc),
+      tuafQueries.getClassCourseMetadata(pool, idLopTc),
+      AttendanceSession.findAll({
+        where: { idLopTc },
+        order: [['date', 'ASC']]
+      }),
+      StudentAttendance.findAll({
+        where: { idLopTc },
+        order: [['date', 'ASC'], ['studentCode', 'ASC']]
+      })
+    ]);
+
+    const totalCoursePeriods = resolveCourseTotalPeriods(classMeta || {});
+    const matrix = buildClassAttendanceMatrix({
+      students,
+      sessions,
+      allRecords,
+      totalCoursePeriods
+    });
+
+    res.json({
+      success: true,
+      idLopTc,
+      classMeta: classMeta || { idLopTc },
+      ...matrix
+    });
+  } catch (error) {
+    console.error('❌ [API /lecturer/classes/:idLopTc/attendance/summary] Lỗi:', error.message);
+    res.status(500).json({ success: false, message: 'Không thể tải tổng hợp điểm danh lớp!' });
+  }
+});
+
+/**
+ * @route   GET /api/lecturer/classes/:idLopTc/attendance/export
+ * @desc    Xuất danh sách lớp giảng dạy kèm toàn bộ thông tin điểm danh & cảnh báo 20% ra Excel (.xlsx)
+ * @access  Private (JWT, role=lecturer, phụ trách lớp)
+ */
+router.get('/classes/:idLopTc/attendance/export', authMiddleware, requireTeachingClass, async (req, res) => {
+  try {
+    const { pool, idLopTc } = req.teaching;
+    const [students, classMeta, sessions, allRecords] = await Promise.all([
+      tuafQueries.getClassStudents(pool, idLopTc),
+      tuafQueries.getClassCourseMetadata(pool, idLopTc),
+      AttendanceSession.findAll({
+        where: { idLopTc },
+        order: [['date', 'ASC']]
+      }),
+      StudentAttendance.findAll({
+        where: { idLopTc },
+        order: [['date', 'ASC'], ['studentCode', 'ASC']]
+      })
+    ]);
+
+    const totalCoursePeriods = resolveCourseTotalPeriods(classMeta || {});
+    const { buffer } = exportClassAttendanceXlsx({
+      classMeta: classMeta || { idLopTc, classCode: `Lop_${idLopTc}`, courseName: 'Học phần' },
+      students,
+      sessions,
+      allRecords,
+      totalCoursePeriods,
+      lecturerName: req.user.fullName || req.user.username
+    });
+
+    const safeCode = String(classMeta?.courseCode || idLopTc).replace(/[^A-Za-z0-9_-]/g, '');
+    const fileName = `DiemDanh_${safeCode}_${idLopTc}.xlsx`;
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', buffer.length);
+    return res.send(buffer);
+  } catch (error) {
+    console.error('❌ [API /lecturer/classes/:idLopTc/attendance/export] Lỗi:', error.message);
+    res.status(500).json({ success: false, message: 'Không thể xuất file Excel điểm danh lớp!' });
   }
 });
 
@@ -627,6 +928,83 @@ router.put('/homeroom/alerts/:id/read', authMiddleware, requireLecturer, async (
 });
 
 /**
+ * @route   GET /api/lecturer/homeroom/:idLop/graduation-warnings
+ * @desc    Cảnh báo sớm tình trạng học tập SV sắp ra trường của 1 lớp chủ nhiệm (dành cho GVCN)
+ * @access  Private (JWT, role=lecturer, GVCN của lớp)
+ */
+router.get('/homeroom/:idLop/graduation-warnings', authMiddleware, requireHomeroomOf, async (req, res) => {
+  try {
+    const { pool, idLop } = req.homeroom;
+    const { evaluateClassGraduationWarnings } = require('../services/graduationWarningService');
+    const data = await evaluateClassGraduationWarnings(pool, idLop);
+    return res.json({ success: true, data });
+  } catch (error) {
+    console.error('❌ [API /lecturer/homeroom/:idLop/graduation-warnings] Lỗi:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể tải cảnh báo tốt nghiệp của lớp!' });
+  }
+});
+
+/**
+ * @route   GET /api/lecturer/faculty/graduation-warnings
+ * @desc    Báo cáo tổng hợp Cảnh báo sớm tình trạng học tập SV sắp ra trường toàn Khoa (dành cho Ban Chủ nhiệm Khoa)
+ * @access  Private (JWT, role=lecturer/inspector/admin được phân quyền BCN Khoa)
+ */
+router.get('/faculty/graduation-warnings', authMiddleware, async (req, res) => {
+  try {
+    const user = req.user;
+    if (!['lecturer', 'inspector', 'admin'].includes(user.role)) {
+      return res.status(403).json({ success: false, message: 'Chức năng chỉ dành cho Ban Chủ nhiệm Khoa!' });
+    }
+    const FacultyLeader = require('../models/FacultyLeader');
+    const GraduationWarning = require('../models/GraduationWarning');
+    const { isFacultyLeaderAuthorizedForFaculty } = require('../utils/oneStopApprovalFlow');
+
+    const leaderRoles = await FacultyLeader.findAll({
+      where: {
+        isActive: true,
+        [Op.or]: [
+          { leaderUserId: user.id },
+          { leaderUsername: { [Op.iLike]: String(user.username || '') } }
+        ]
+      }
+    });
+    if (user.role !== 'admin' && leaderRoles.length === 0) {
+      return res.status(403).json({
+        success: false,
+        message: 'Tài khoản chưa được phân quyền Ban Chủ nhiệm Khoa!'
+      });
+    }
+
+    const rows = await GraduationWarning.findAll({
+      where: { riskLevel: { [Op.in]: ['high_risk', 'attention'] } },
+      order: [['riskLevel', 'ASC'], ['failedCoursesCount', 'DESC'], ['missingCredits', 'DESC']],
+      limit: 300
+    });
+
+    const filtered =
+      user.role === 'admin'
+        ? rows
+        : rows.filter((r) => isFacultyLeaderAuthorizedForFaculty(leaderRoles, r.facultyName));
+
+    const summary = {
+      total: filtered.length,
+      highRisk: filtered.filter((r) => r.riskLevel === 'high_risk').length,
+      attention: filtered.filter((r) => r.riskLevel === 'attention').length
+    };
+
+    return res.json({
+      success: true,
+      faculties: leaderRoles.map((l) => l.facultyName),
+      summary,
+      data: filtered
+    });
+  } catch (error) {
+    console.error('❌ [API /lecturer/faculty/graduation-warnings] Lỗi:', error.message);
+    return res.status(500).json({ success: false, message: 'Không thể tải báo cáo cảnh báo tốt nghiệp toàn Khoa!' });
+  }
+});
+
+/**
  * @route   GET /api/lecturer/teaching-payment
  * @desc    Lấy dữ liệu thanh toán giờ giảng / duyệt tiền giảng từ SQL Server TUAF
  * @access  Private (JWT, role=lecturer)
@@ -696,9 +1074,17 @@ router.get('/inspector-logs', authMiddleware, async (req, res) => {
     }
 
     const { semester, schoolYear } = req.query;
+    const lecturerIdCandidates = [req.user.id];
+    if (req.user.tuafStudentId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(req.user.tuafStudentId))) {
+      lecturerIdCandidates.push(String(req.user.tuafStudentId));
+    }
+
     const where = {
-      lecturerId: req.user.id,
-      status: { [Op.in]: ['late', 'early_leave', 'absent'] }
+      lecturerId: { [Op.in]: [...new Set(lecturerIdCandidates)] },
+      [Op.or]: [
+        { status: { [Op.in]: ['late', 'early_leave', 'absent'] } },
+        { status: 'rescheduled', hasPermission: false }
+      ]
     };
     if (semester) where.semester = String(semester);
     if (schoolYear) where.schoolYear = String(schoolYear);
@@ -728,7 +1114,14 @@ router.get('/inspector-logs', authMiddleware, async (req, res) => {
         checkInTime: item.checkInTime,
         checkOutTime: item.checkOutTime,
         status: item.status,
-        statusText: item.status === 'late' ? 'Đi muộn' : item.status === 'early_leave' ? 'Về sớm' : 'Bỏ giờ / Vắng',
+        statusText:
+          item.status === 'late'
+            ? 'Đi muộn'
+            : item.status === 'early_leave'
+            ? 'Về sớm'
+            : item.status === 'rescheduled'
+            ? 'Tự ý đổi giờ (Không phép)'
+            : 'Bỏ giờ / Vắng',
         lateMinutes: item.lateMinutes || 0,
         earlyMinutes: item.earlyMinutes || 0,
         note: item.note || '',

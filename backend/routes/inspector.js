@@ -23,6 +23,7 @@ const {
 } = require('../utils/periodMapping');
 const { calculateSummary, groupByLecturer } = require('../utils/attendanceStats');
 const { sendInspectorReportEmail } = require('../services/emailReportService');
+const { dispatchInspectorViolationAlert } = require('../services/inspectorAlertService');
 const namvietConnector = require('../services/namvietConnector');
 const tuafQueries = require('../services/tuafQueries');
 
@@ -211,6 +212,7 @@ async function fetchInspectorSchedulesByDate(dateStr, dayOfWeek, thuSql) {
           if (pText) s.periodText = pText;
           if (c.teacherName) s.teacherName = c.teacherName;
           s.studentCount = Number(c.studentCount) || studentCountMap.get(c.idLopTc) || 0;
+          s.lmsInfo = c.lmsInfo || null;
           return s;
         }
         return null;
@@ -471,6 +473,7 @@ const getClassesHandler = async (req, res) => {
         scheduledStart: periodTimes?.scheduledStart || blockInfo.scheduledStart || '07:00',
         scheduledEnd: periodTimes?.scheduledEnd || blockInfo.scheduledEnd || '17:55',
         date: dateStr,
+        lmsInfo: schedule.lmsInfo || null,
         attendance: att ? {
           id: att.id,
           checkInTime: att.checkInTime,
@@ -543,7 +546,7 @@ router.post('/attendance', authMiddleware, requireRole('inspector', 'admin'), as
     let finalLate = explicitLate != null ? explicitLate : 0;
     let finalEarly = explicitEarly != null ? explicitEarly : 0;
 
-    if (finalStatus === 'absent') {
+    if (finalStatus === 'absent' || finalStatus === 'lms') {
       finalLate = 0;
       finalEarly = 0;
     } else if (!finalStatus && (checkInTime || checkOutTime)) {
@@ -563,8 +566,8 @@ router.post('/attendance', authMiddleware, requireRole('inspector', 'admin'), as
 
     let attendance;
     if (existing) {
-      existing.checkInTime = finalStatus === 'absent' ? null : (checkInTime !== undefined ? checkInTime : existing.checkInTime);
-      existing.checkOutTime = finalStatus === 'absent' ? null : (checkOutTime !== undefined ? checkOutTime : existing.checkOutTime);
+      existing.checkInTime = (finalStatus === 'absent' || finalStatus === 'lms') ? null : (checkInTime !== undefined ? checkInTime : existing.checkInTime);
+      existing.checkOutTime = (finalStatus === 'absent' || finalStatus === 'lms') ? null : (checkOutTime !== undefined ? checkOutTime : existing.checkOutTime);
       existing.status = finalStatus;
       existing.lateMinutes = finalLate;
       existing.earlyMinutes = finalEarly;
@@ -582,8 +585,8 @@ router.post('/attendance', authMiddleware, requireRole('inspector', 'admin'), as
         scheduleId,
         lecturerId: schedule.userId,
         inspectorId: req.user.id,
-        checkInTime: finalStatus === 'absent' ? null : (checkInTime || null),
-        checkOutTime: finalStatus === 'absent' ? null : (checkOutTime || null),
+        checkInTime: (finalStatus === 'absent' || finalStatus === 'lms') ? null : (checkInTime || null),
+        checkOutTime: (finalStatus === 'absent' || finalStatus === 'lms') ? null : (checkOutTime || null),
         scheduledStart,
         scheduledEnd,
         status: finalStatus,
@@ -598,6 +601,17 @@ router.post('/attendance', authMiddleware, requireRole('inspector', 'admin'), as
         schoolYear: schedule.schoolYear
       });
     }
+
+    // Tự động gửi Email trường (@tuaf.edu.vn) + Push Notification cho Giảng viên nếu ghi nhận lỗi
+    // (absent, late, early_leave, rescheduled không phép). Chạy bất đồng bộ để không chậm thao tác Thanh tra.
+    const inspectorName = req.user.fullName || req.user.username || 'Thanh tra viên';
+    dispatchInspectorViolationAlert({
+      attendance,
+      schedule,
+      inspectorName
+    }).catch(alertErr => {
+      console.error('⚠️ [InspectorAlert] Lỗi nền khi gửi cảnh báo giảng viên:', alertErr.message);
+    });
 
     res.json({
       success: true,
@@ -1174,7 +1188,7 @@ router.get('/attendance/report', authMiddleware, requireRole('inspector', 'admin
       });
     }
 
-    const VALID_STATUSES = ['pending', 'on_time', 'late', 'early_leave', 'absent', 'exempt'];
+    const VALID_STATUSES = ['pending', 'on_time', 'late', 'early_leave', 'absent', 'exempt', 'rescheduled', 'substitute', 'lms'];
 
     const where = {
       date: { [Op.between]: [from, to] }
@@ -1283,6 +1297,7 @@ router.get('/dashboard/today', authMiddleware, requireRole('inspector', 'admin')
 
     const totalClasses = schedules.length;
     const onTime = details.filter(d => d.status === 'on_time').length;
+    const lms = details.filter(d => d.status === 'lms').length;
     const late = details.filter(d => d.status === 'late').length;
     const earlyLeave = details.filter(d => d.status === 'early_leave').length;
     const absent = details.filter(d => d.status === 'absent').length;
@@ -1294,6 +1309,7 @@ router.get('/dashboard/today', authMiddleware, requireRole('inspector', 'admin')
       summary: {
         totalClasses,
         onTime,
+        lms,
         late,
         earlyLeave,
         absent,
@@ -1301,7 +1317,7 @@ router.get('/dashboard/today', authMiddleware, requireRole('inspector', 'admin')
         rescheduledPermitted: details.filter(d => d.status === 'rescheduled' && d.hasPermission === true).length,
         rescheduledUnpermitted: details.filter(d => d.status === 'rescheduled' && d.hasPermission !== true).length,
         substitute: details.filter(d => d.status === 'substitute').length,
-        checkedIn: onTime + late + earlyLeave
+        checkedIn: onTime + lms + late + earlyLeave
       },
       details,
       examSummary: examStats.examSummary,

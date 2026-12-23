@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 const UPLOAD_ROOT = path.resolve(__dirname, '..', 'public', 'uploads', 'onegate');
-const ALLOWED_SUBFOLDERS = ['attachments', 'receipts', 'results'];
+const ALLOWED_SUBFOLDERS = ['attachments', 'receipts', 'results', 'signatures', 'forms'];
 
 const ALLOWED_MIMES = {
   'image/jpeg': '.jpg',

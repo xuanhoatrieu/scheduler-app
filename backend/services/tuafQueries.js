@@ -936,31 +936,64 @@ async function getStudentDRL(pool, idSv, hocKy, namHoc) {
 }
 
 /**
- * Lấy khung CTĐT theo ngành của SV (Chỉ lấy các môn phân từ Học kỳ 1 đến Học kỳ 8)
+ * Lấy khung CTĐT chính xác theo Hệ đào tạo, Ngành, Khóa và Lớp của SV
+ * - Ưu tiên ID_dt của riêng SV (STU_DanhSach.ID_dt_sv), fallback sang ID_dt của Lớp (STU_Lop.ID_dt)
+ * - Lấy ĐẦY ĐỦ các môn được phân vào các học kỳ từ Kỳ 1 đến học kỳ có môn tốt nghiệp (8, 9, 10+ kỳ — không cắt cứng ở kỳ 8)
+ * - Nếu chương trình (VD: một số lớp ĐTTX) chưa gán Ky_thu >= 1 cho môn nào thì trả về toàn bộ môn của khung đó để không bị rỗng
  */
 async function getStudentCurriculum(pool, idSv) {
   try {
     const result = await safeQuery(pool,
-      `SELECT 
+      `SELECT
+        ctd.ID_dt AS idDt,
         ctd.Ky_thu AS semester,
-        ctd.So_hoc_trinh AS credits,
-        ctd.Tu_chon AS isElective,
-        ctd.Nhom_tu_chon AS electiveGroup,
+        ISNULL(ctd.So_hoc_trinh, 0) AS credits,
+        ISNULL(ctd.Ly_thuyet, 0) AS theoryHours,
+        ISNULL(ctd.Thuc_hanh, 0) AS practiceHours,
+        ISNULL(ctd.Tu_chon, 0) AS isElective,
+        ISNULL(ctd.Nhom_tu_chon, 0) AS electiveGroup,
+        ISNULL(ctd.Kien_thuc, 0) AS kienThucId,
+        ISNULL(ctd.Khong_tinh_TBCHT, 0) AS notCountedGpa,
+        ISNULL(ctd.Mon_tot_nghiep, 0) AS isGraduationCourse,
+        ISNULL(ctd.Mon_khoa_luan, 0) AS isThesisCourse,
         kt.Ten_kien_thuc AS knowledgeBlockName,
         mh.Ky_hieu AS courseCode,
         mh.Ten_mon AS courseName
-      FROM STU_DanhSach ds
-      JOIN STU_Lop l ON ds.ID_lop = l.ID_lop
-      JOIN PLAN_ChuongTrinhDaoTao ct ON ct.ID_dt = COALESCE(NULLIF(ds.ID_dt_sv, 0), l.ID_dt)
-      JOIN PLAN_ChuongTrinhDaoTaoChiTiet ctd ON ct.ID_dt = ctd.ID_dt
+      FROM (
+        SELECT TOP 1
+          ds.ID_sv,
+          COALESCE(NULLIF(ds.ID_dt_sv, 0), l.ID_dt) AS ResolvedIdDt
+        FROM STU_DanhSach ds
+        JOIN STU_Lop l ON ds.ID_lop = l.ID_lop
+        WHERE ds.ID_sv = @idSv
+        ORDER BY CASE WHEN ISNULL(ds.Trang_thai, 0) = 0 THEN 0 ELSE 1 END, ds.ID_lop DESC
+      ) sv_dt
+      JOIN PLAN_ChuongTrinhDaoTaoChiTiet ctd ON sv_dt.ResolvedIdDt = ctd.ID_dt
       JOIN dmMonHoc mh ON ctd.ID_mon = mh.ID_mon
       LEFT JOIN PLAN_ChuongTrinhDaoTaoKienThuc kt ON ctd.Kien_thuc = kt.ID_kien_thuc
-      WHERE ds.ID_sv = @idSv AND ctd.Ky_thu >= 1 AND ctd.Ky_thu <= 8
       ORDER BY ctd.Ky_thu, ctd.STT_mon, mh.Ten_mon`,
       [{ name: 'idSv', type: sql.NVarChar(100), value: String(idSv) }],
       { username: 'student-curriculum' }
     );
-    return result.recordset;
+    const allRows = (result.recordset || []).map((r) => ({
+      ...r,
+      courseCode: String(r.courseCode || '').trim(),
+      courseName: String(r.courseName || '').trim(),
+      courseNameEn: String(r.courseNameEn || '').trim(),
+      knowledgeBlock: String(r.knowledgeBlockName || '').trim() || 'Kiến thức giáo dục chuyên nghiệp',
+      semester: Number(r.semester) || 0,
+      credits: Number(r.credits) || 0,
+      theoryHours: Number(r.theoryHours) || 0,
+      practiceHours: Number(r.practiceHours) || 0,
+      isElective: Boolean(r.isElective),
+      kienThucId: Number(r.kienThucId) || 0,
+      isGraduationCourse: Boolean(r.isGraduationCourse) || Boolean(r.isThesisCourse)
+    }));
+
+    // Chỉ lấy các môn đã phân vào các kỳ học từ Kỳ 1 trở đi (tới kỳ môn tốt nghiệp)
+    // Nếu cả khung chưa phân kỳ nào (VD một số lớp ĐTTX toàn bộ Ky_thu = 0) thì giữ lại toàn bộ để không trống màn hình
+    const scheduledRows = allRows.filter((r) => r.semester >= 1);
+    return scheduledRows.length > 0 ? scheduledRows : allRows;
   } catch (e) {
     console.error('❌ [tuafQueries] getStudentCurriculum error:', e.message);
     return [];
@@ -1008,6 +1041,48 @@ async function getLecturerSchedule(pool, idCb, hocKy, namHoc, heDaoTao = 'DHCQ')
     { username: 'lecturer-schedule' }
   );
   return result.recordset;
+}
+
+/**
+ * Lấy thông tin định mức số tiết học phần của 1 lớp tín chỉ (dùng tính ngưỡng điểm danh 20% & xuất Excel)
+ */
+async function getClassCourseMetadata(pool, idLopTc) {
+  try {
+    const parsedId = parseInt(idLopTc, 10);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) return null;
+    const result = await safeQuery(pool,
+      `SELECT TOP 1
+        ltc.ID_lop_tc AS idLopTc,
+        ltc.Ten_lop_hp AS classCode,
+        mh.Ky_hieu AS courseCode,
+        mh.Ten_mon AS courseName,
+        ISNULL(mtc.So_tin_chi, 0) AS credits,
+        ISNULL(mtc.Ly_thuyet, 0) AS theoryPeriods,
+        ISNULL(mtc.Thuc_hanh, 0) AS practicePeriods,
+        ISNULL(mtc.Bai_tap, 0) AS exercisePeriods
+      FROM PLAN_LopTinChi_TC ltc
+      JOIN PLAN_MonTinChi_TC mtc ON ltc.ID_mon_tc = mtc.ID_mon_tc
+      JOIN dmMonHoc mh ON mtc.ID_mon = mh.ID_mon
+      WHERE ltc.ID_lop_tc = @idLopTc`,
+      [{ name: 'idLopTc', type: sql.Int, value: parsedId }],
+      { username: 'class-course-metadata' }
+    );
+    const r = result.recordset?.[0];
+    if (!r) return null;
+    return {
+      idLopTc: Number(r.idLopTc),
+      classCode: String(r.classCode || '').trim(),
+      courseCode: String(r.courseCode || '').trim(),
+      courseName: String(r.courseName || '').trim(),
+      credits: Number(r.credits) || 0,
+      theoryPeriods: Number(r.theoryPeriods) || 0,
+      practicePeriods: Number(r.practicePeriods) || 0,
+      exercisePeriods: Number(r.exercisePeriods) || 0
+    };
+  } catch (e) {
+    console.warn('⚠️ [tuafQueries] getClassCourseMetadata error:', e.message);
+    return null;
+  }
 }
 
 /**
@@ -2097,11 +2172,14 @@ async function getClassesByCurriculum(pool, idDt) {
 
 /**
  * Lấy danh sách toàn bộ các lớp học phần diễn ra trong ngày trên toàn trường (phục vụ Thanh tra đào tạo)
+/**
+ * Lấy danh sách lớp học theo ngày cho Thanh tra kèm thông tin kế hoạch học LMS (Trực tuyến)
  * @param {sql.ConnectionPool} pool
  * @param {string} dateStr - 'YYYY-MM-DD'
  * @param {number} thuSql - 0=Thứ 2 .. 6=Chủ Nhật
  */
 async function getInspectorClassesByDate(pool, dateStr, thuSql) {
+  const { computeStudyWeek, summarizeClassLms } = require('../utils/lmsCalculator');
   try {
     const result = await safeQuery(pool,
       `SELECT
@@ -2116,6 +2194,9 @@ async function getInspectorClassesByDate(pool, dateStr, thuSql) {
         mh.Ky_hieu AS courseCode,
         mh.Ten_mon AS courseName,
         mtc.So_tin_chi AS credits,
+        ISNULL(mtc.Ly_thuyet, 0) AS theoryPeriods,
+        ISNULL(mtc.Thuc_hanh, 0) AS practicePeriods,
+        ISNULL(ltc.isThuc_hanh, 0) AS isPractice,
         COALESCE(
           CASE
             WHEN nha.Ten_nha IS NOT NULL AND nha.Ten_nha NOT LIKE '%Nông Lâm%'
@@ -2129,6 +2210,8 @@ async function getInspectorClassesByDate(pool, dateStr, thuSql) {
         ltc.Ten_lop_hp AS classCode,
         COALESCE(cb.Ho_ten, 'Chưa phân công') AS teacherName,
         COALESCE(sk.ID_cb, ltc.ID_cb) AS lecturerId,
+        cb.Ma_cb AS lecturerMaCb,
+        cb.Email AS lecturerEmail,
         (
           SELECT COUNT(1)
           FROM STU_DanhSachLopTinChi dsltc
@@ -2151,17 +2234,135 @@ async function getInspectorClassesByDate(pool, dateStr, thuSql) {
       ],
       { username: 'inspector-classes-by-date' }
     );
-    return (result.recordset || []).map(r => ({
-      ...r,
-      room: (r.room || '').replace(/[\r\n]+/g, '').trim(),
-      teacherName: (r.teacherName || 'Chưa phân công').replace(/[\r\n]+/g, '').trim(),
-      classCode: (r.classCode || '').replace(/[\r\n]+/g, '').trim(),
-      courseName: (r.courseName || '').replace(/[\r\n]+/g, '').trim(),
-      studentCount: Number(r.studentCount) || 0
-    }));
+
+    const rows = result.recordset || [];
+    const lmsByLopTc = new Map();
+
+    // Truy vấn hàng loạt kế hoạch dạy trực tuyến (ID_hinh_thuc_giang = 2) từ PLAN_SuKienTinChi_TC_KhauBai
+    const distinctLopIds = [...new Set(
+      rows.map(r => parseInt(r.idLopTc, 10)).filter(n => Number.isInteger(n) && n > 0)
+    )];
+
+    if (distinctLopIds.length > 0) {
+      try {
+        // Chia lô 150 idLopTc để tránh vượt giới hạn tham số SQL Server
+        for (let i = 0; i < distinctLopIds.length; i += 150) {
+          const batchIds = distinctLopIds.slice(i, i + 150);
+          const { placeholders, inputs } = buildInParams('lop', batchIds, sql.Int);
+          const lmsRes = await safeQuery(pool,
+            `SELECT
+              sk.ID_lop_tc AS idLopTc,
+              kb.ID_su_kien AS scheduleEventId,
+              kb.Tuan_thu AS weekNumber,
+              kb.ID_hinh_thuc_giang AS idHinhThucGiang,
+              ISNULL(kb.So_tiet_lt, 0) AS soTietLt,
+              ISNULL(kb.So_tiet_th, 0) AS soTietTh,
+              ISNULL(sk.So_tiet, 0) AS eventPeriods,
+              ISNULL(ltc.isThuc_hanh, 0) AS isPractice,
+              kb.TenBai AS topic
+            FROM PLAN_SuKienTinChi_TC_KhauBai kb
+            JOIN PLAN_SukiensTinChi_TC sk ON kb.ID_su_kien = sk.ID
+            JOIN PLAN_LopTinChi_TC ltc ON sk.ID_lop_tc = ltc.ID_lop_tc
+            WHERE sk.ID_lop_tc IN (${placeholders})
+              AND kb.ID_hinh_thuc_giang = 2`,
+            inputs,
+            { username: 'inspector-lms-khaubai' }
+          );
+          for (const lr of (lmsRes.recordset || [])) {
+            const key = Number(lr.idLopTc);
+            if (!lmsByLopTc.has(key)) lmsByLopTc.set(key, []);
+            lmsByLopTc.get(key).push(lr);
+          }
+        }
+      } catch (lmsErr) {
+        console.warn('⚠️ [tuafQueries] Không thể tải kế hoạch LMS KhauBai:', lmsErr.message);
+      }
+    }
+
+    return rows.map(r => {
+      const currentWeek = computeStudyWeek(dateStr, r.fromDate, r.fromWeek, r.toWeek);
+      const khauBaiRows = lmsByLopTc.get(Number(r.idLopTc)) || [];
+      const lmsInfo = summarizeClassLms({
+        courseInfo: {
+          theoryPeriods: Number(r.theoryPeriods) || 0,
+          practicePeriods: Number(r.practicePeriods) || 0,
+          credits: Number(r.credits) || 0
+        },
+        khauBaiRows,
+        scheduleEventId: r.scheduleEventId,
+        currentWeek
+      });
+
+      return {
+        ...r,
+        room: (r.room || '').replace(/[\r\n]+/g, '').trim(),
+        teacherName: (r.teacherName || 'Chưa phân công').replace(/[\r\n]+/g, '').trim(),
+        classCode: (r.classCode || '').replace(/[\r\n]+/g, '').trim(),
+        courseName: (r.courseName || '').replace(/[\r\n]+/g, '').trim(),
+        lecturerMaCb: (r.lecturerMaCb || '').trim(),
+        lecturerEmail: (r.lecturerEmail || '').trim(),
+        studentCount: Number(r.studentCount) || 0,
+        lmsInfo
+      };
+    });
   } catch (e) {
     console.error('❌ [tuafQueries] getInspectorClassesByDate error:', e.message);
     return [];
+  }
+}
+
+/**
+ * Tra cứu thông tin liên hệ (Ma_cb, Ho_ten, Email) của Giảng viên từ HR_LYLICH (Read-only)
+ * Hỗ trợ tìm trực tiếp theo ID_cb hoặc fallback theo ID_lop_tc (nếu Schedule thiếu ID_cb)
+ */
+async function getLecturerContactByIdCb(pool, idCb, idLopTc = null) {
+  try {
+    const cleanIdCb = idCb ? String(idCb).trim() : '';
+    if (cleanIdCb && cleanIdCb !== '00000000-0000-0000-0000-000000000000') {
+      const res = await safeQuery(pool,
+        `SELECT TOP 1 ID_cb AS idCb, Ma_cb AS maCb, Ho_ten AS fullName, Email AS email
+         FROM HR_LYLICH
+         WHERE CAST(ID_cb AS NVARCHAR(100)) = @idCb`,
+        [{ name: 'idCb', type: sql.NVarChar(100), value: cleanIdCb }],
+        { username: 'lecturer-contact-lookup' }
+      );
+      if (res.recordset && res.recordset.length > 0) {
+        const row = res.recordset[0];
+        return {
+          idCb: String(row.idCb || '').trim(),
+          maCb: String(row.maCb || '').trim(),
+          fullName: String(row.fullName || '').trim(),
+          email: String(row.email || '').trim()
+        };
+      }
+    }
+
+    const parsedLopId = parseInt(idLopTc, 10);
+    if (Number.isInteger(parsedLopId) && parsedLopId > 0) {
+      const res = await safeQuery(pool,
+        `SELECT TOP 1 cb.ID_cb AS idCb, cb.Ma_cb AS maCb, cb.Ho_ten AS fullName, cb.Email AS email
+         FROM PLAN_LopTinChi_TC ltc
+         LEFT JOIN PLAN_SukiensTinChi_TC sk ON sk.ID_lop_tc = ltc.ID_lop_tc AND sk.ID_cb IS NOT NULL
+         JOIN HR_LYLICH cb ON cb.ID_cb = COALESCE(sk.ID_cb, ltc.ID_cb)
+         WHERE ltc.ID_lop_tc = @idLopTc`,
+        [{ name: 'idLopTc', type: sql.Int, value: parsedLopId }],
+        { username: 'lecturer-contact-by-lop' }
+      );
+      if (res.recordset && res.recordset.length > 0) {
+        const row = res.recordset[0];
+        return {
+          idCb: String(row.idCb || '').trim(),
+          maCb: String(row.maCb || '').trim(),
+          fullName: String(row.fullName || '').trim(),
+          email: String(row.email || '').trim()
+        };
+      }
+    }
+
+    return null;
+  } catch (e) {
+    console.warn('⚠️ [tuafQueries] getLecturerContactByIdCb error:', e.message);
+    return null;
   }
 }
 
@@ -2346,27 +2547,56 @@ async function getInspectorExamRoomsByDate(pool, dateStr) {
 }
 
 /**
- * Lấy tóm tắt CTĐT của SV (Tổng số tín chỉ yêu cầu tốt nghiệp, số kỳ)
+ * Lấy đầy đủ thông tin Hệ đào tạo, Ngành, Chuyên ngành, Khóa, Lớp và ID_dt chuẩn của SV
  */
 async function getStudentCurriculumSummary(pool, idSv) {
   try {
     const result = await safeQuery(pool,
-      `SELECT TOP 1 
+      `SELECT TOP 1
          ct.ID_dt,
-         ct.Khoa_hoc AS cohort,
+         COALESCE(ct.Khoa_hoc, l.Khoa_hoc) AS cohort,
          ct.So_hoc_trinh AS totalCredits,
          ct.So_ky_hoc AS totalSemesters,
-         cn.Ma_chuyen_nganh AS majorCode,
-         cn.Chuyen_nganh AS majorName
+         COALESCE(l.ID_he, ct.ID_he) AS trainingSystemId,
+         COALESCE(he.Ma_he, '') AS trainingSystemCode,
+         COALESCE(he.Ten_he, '') AS trainingSystemName,
+         l.ID_lop AS classId,
+         COALESCE(l.Ten_lop, l.Ma_lop, '') AS className,
+         l.ThoiGianDaoTao AS durationYears,
+         COALESCE(ng.Ma_nganh, cn.Ma_chuyen_nganh, '') AS majorCode,
+         COALESCE(ng.Ten_nganh, cn.Chuyen_nganh, '') AS majorName,
+         COALESCE(cn.Ma_chuyen_nganh, '') AS specialtyCode,
+         COALESCE(cn.Chuyen_nganh, '') AS specialtyName,
+         ISNULL(cn.Ky_thuat, 0) AS isTechnical,
+         k.ID_khoa AS facultyId,
+         COALESCE(k.Ten_khoa, '') AS facultyName
        FROM STU_DanhSach ds
        JOIN STU_Lop l ON ds.ID_lop = l.ID_lop
        JOIN PLAN_ChuongTrinhDaoTao ct ON ct.ID_dt = COALESCE(NULLIF(ds.ID_dt_sv, 0), l.ID_dt)
-       LEFT JOIN dmChuyenNganh cn ON ct.ID_chuyen_nganh = cn.ID_chuyen_nganh
-       WHERE ds.ID_sv = @idSv`,
+       LEFT JOIN dmHe he ON he.ID_he = COALESCE(l.ID_he, ct.ID_he)
+       LEFT JOIN dmChuyenNganh cn ON cn.ID_chuyen_nganh = COALESCE(ct.ID_chuyen_nganh, l.ID_chuyen_nganh)
+       LEFT JOIN dmNganh ng ON ng.ID_nganh = cn.ID_nganh
+       LEFT JOIN dmKhoa k ON k.ID_khoa = COALESCE(l.ID_khoa, ct.ID_khoa, ng.ID_khoa)
+       WHERE ds.ID_sv = @idSv
+       ORDER BY CASE WHEN ISNULL(ds.Trang_thai, 0) = 0 THEN 0 ELSE 1 END, ds.ID_lop DESC`,
       [{ name: 'idSv', type: sql.NVarChar(100), value: String(idSv) }],
       { username: 'student-curriculum-summary' }
     );
-    return result.recordset[0] || null;
+    const row = result.recordset[0] || null;
+    if (!row) return null;
+    return {
+      ...row,
+      trainingSystemCode: String(row.trainingSystemCode || '').trim(),
+      trainingSystemName: String(row.trainingSystemName || '').trim(),
+      className: String(row.className || '').trim(),
+      majorCode: String(row.majorCode || '').trim(),
+      majorName: String(row.majorName || '').trim(),
+      specialtyCode: String(row.specialtyCode || '').trim(),
+      specialtyName: String(row.specialtyName || '').trim(),
+      facultyName: String(row.facultyName || '').trim(),
+      isTechnical: Boolean(row.isTechnical),
+      durationYears: Number(row.durationYears) || 0
+    };
   } catch (e) {
     console.error('❌ [tuafQueries] getStudentCurriculumSummary error:', e.message);
     return null;
@@ -2895,6 +3125,7 @@ module.exports = {
   getMajorsByCohort,
   getClassesByCurriculum,
   getClassStudents,
+  getClassCourseMetadata,
   getHomeroomClasses,
   isHomeroomOf,
   isTeachingClass,
@@ -2908,6 +3139,7 @@ module.exports = {
   getInspectorClassesByDate,
   getInspectorExamRoomsByDate,
   getExamRoomCandidates,
-  isAuthorizedForExamRoom
+  isAuthorizedForExamRoom,
+  getLecturerContactByIdCb
 };
 

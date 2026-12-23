@@ -30,11 +30,13 @@ const STATUS_FILTERS = [
   { key: 'all', label: 'Tất cả' },
   { key: 'pending', label: 'Chưa kiểm tra' },
   { key: 'normal', label: 'Đúng giờ' },
+  { key: 'lms', label: 'Học LMS' },
   { key: 'issue', label: 'Có vấn đề / Đổi giờ' },
 ];
 
 const STATUS_CONFIG = {
   on_time: { label: 'Đúng giờ', color: '#2e7d32', bg: '#e8f5e9', icon: 'checkmark-circle' },
+  lms: { label: 'Học LMS', color: '#0284c7', bg: '#e0f2fe', icon: 'laptop-outline' },
   late: { label: 'Đi muộn', color: '#e65100', bg: '#fff3e0', icon: 'alert-circle' },
   early_leave: { label: 'Về sớm', color: '#f57c00', bg: '#fff8e1', icon: 'time' },
   rescheduled_permitted: { label: 'Đổi giờ (Có phép)', color: '#0277bd', bg: '#e1f5fe', icon: 'swap-horizontal' },
@@ -234,7 +236,13 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
       if (selectedStatusFilter === 'normal' && attStatus !== 'on_time') {
         return false;
       }
-      if (selectedStatusFilter === 'issue' && (attStatus === 'pending' || attStatus === 'on_time')) {
+      if (selectedStatusFilter === 'lms' && attStatus !== 'lms' && !cls.lmsInfo?.isCurrentSessionLms) {
+        return false;
+      }
+      if (
+        selectedStatusFilter === 'issue' &&
+        (attStatus === 'pending' || attStatus === 'on_time' || attStatus === 'lms' || attStatus === 'exempt')
+      ) {
         return false;
       }
 
@@ -286,7 +294,7 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
       group.items.push(cls);
       const st = cls.attendance?.status || 'pending';
       if (st !== 'pending') group.checkedCount += 1;
-      if (st !== 'pending' && st !== 'on_time') group.issueCount += 1;
+      if (st !== 'pending' && st !== 'on_time' && st !== 'lms' && st !== 'exempt') group.issueCount += 1;
     }
 
     return Array.from(map.values()).sort((a, b) => {
@@ -335,10 +343,11 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
       setSubstituteTeacher(att.substituteTeacher || '');
       setNote(att.note || '');
     } else {
-      setSelectedStatus('on_time');
+      const defaultStatus = cls.lmsInfo?.isCurrentSessionLms ? 'lms' : 'on_time';
+      setSelectedStatus(defaultStatus);
       setHasPermission(true);
-      setCheckInTime(scheduledStart);
-      setCheckOutTime(scheduledEnd);
+      setCheckInTime(defaultStatus === 'lms' ? '' : scheduledStart);
+      setCheckOutTime(defaultStatus === 'lms' ? '' : scheduledEnd);
       setLateMinutes('0');
       setEarlyMinutes('0');
       setRescheduledDate('');
@@ -373,7 +382,7 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
       setCheckInTime(scheduledStart);
       setCheckOutTime(subtractMinutesFromTime(scheduledEnd, mins));
       setLateMinutes('0');
-    } else if (newStatus === 'absent') {
+    } else if (newStatus === 'absent' || newStatus === 'lms') {
       setCheckInTime('');
       setCheckOutTime('');
       setLateMinutes('0');
@@ -439,7 +448,7 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
     let checkInDate = null;
     let checkOutDate = null;
 
-    if (selectedStatus !== 'absent') {
+    if (selectedStatus !== 'absent' && selectedStatus !== 'lms') {
       if (checkInTime && /^([01]\d|2[0-3]):([0-5]\d)$/.test(checkInTime)) {
         const [h, m] = checkInTime.split(':').map(Number);
         checkInDate = new Date(now);
@@ -768,12 +777,56 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
                               </Text>
                             </View>
                           </View>
+
+                          {/* THÔNG TIN ĐĂNG KÝ LMS (TRỰC TUYẾN) & TỶ LỆ % GIỜ CHUẨN */}
+                          {(item.lmsInfo?.isCurrentSessionLms || (item.lmsInfo?.registeredStandardHours || 0) > 0) && (
+                            <View
+                              style={[
+                                styles.lmsInfoBar,
+                                item.lmsInfo?.isOverLimit ? styles.lmsInfoBarDanger : styles.lmsInfoBarNormal,
+                              ]}
+                            >
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1, flexWrap: 'wrap' }}>
+                                <Ionicons
+                                  name={item.lmsInfo?.isOverLimit ? 'warning' : 'laptop-outline'}
+                                  size={13}
+                                  color={item.lmsInfo?.isOverLimit ? '#b91c1c' : '#0369a1'}
+                                />
+                                <Text
+                                  style={[
+                                    styles.lmsInfoTitle,
+                                    item.lmsInfo?.isOverLimit && { color: '#b91c1c' },
+                                  ]}
+                                >
+                                  {item.lmsInfo?.isCurrentSessionLms
+                                    ? 'Buổi này ĐK Học LMS'
+                                    : 'Lớp có tiết ĐK LMS'}
+                                </Text>
+                                <Text
+                                  style={[
+                                    styles.lmsInfoMetric,
+                                    item.lmsInfo?.isOverLimit && { color: '#b91c1c', fontWeight: '800' },
+                                  ]}
+                                >
+                                  • {item.lmsInfo.registeredStandardHours}/{item.lmsInfo.totalStandardHours}h chuẩn ({item.lmsInfo.registeredPercent}%)
+                                  {item.lmsInfo.isOverLimit ? ' ⚠ Vượt 30%' : ''}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
                         </View>
 
                         {/* RESULT DETAILS */}
                         {item.attendance && (
                           <View style={styles.resultBox}>
-                            {item.attendance.status === 'absent' ? (
+                            {item.attendance.status === 'lms' ? (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                <Ionicons name="laptop-outline" size={16} color="#0284c7" />
+                                <Text style={[styles.resultNote, { color: '#0369a1', fontWeight: '700' }]}>
+                                  Buổi học trực tuyến qua LMS (Hợp lệ)
+                                </Text>
+                              </View>
+                            ) : item.attendance.status === 'absent' ? (
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                                 <Ionicons name="close-circle" size={16} color="#c62828" />
                                 <Text style={[styles.resultNote, { color: '#c62828', fontWeight: '700' }]}>
@@ -921,6 +974,46 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
                     Phòng: <Text style={{ fontWeight: '700', color: Colors.textPrimary }}>{selectedClass?.room || 'Chưa rõ'}</Text> • GV: <Text style={{ fontWeight: '700', color: Colors.textPrimary }}>{selectedClass?.teacherName || 'Chưa rõ'}</Text>
                   </Text>
                 </View>
+                {(selectedClass?.lmsInfo?.isCurrentSessionLms || (selectedClass?.lmsInfo?.registeredStandardHours || 0) > 0) && (
+                  <View
+                    style={[
+                      styles.modalLmsCard,
+                      selectedClass?.lmsInfo?.isOverLimit && styles.modalLmsCardDanger,
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons
+                        name={selectedClass?.lmsInfo?.isOverLimit ? 'warning' : 'laptop'}
+                        size={15}
+                        color={selectedClass?.lmsInfo?.isOverLimit ? '#b91c1c' : '#0369a1'}
+                      />
+                      <Text
+                        style={[
+                          styles.modalLmsTitle,
+                          selectedClass?.lmsInfo?.isOverLimit && { color: '#b91c1c' },
+                        ]}
+                      >
+                        {selectedClass?.lmsInfo?.isCurrentSessionLms
+                          ? 'Giảng viên đã ĐK dạy LMS (Trực tuyến) buổi này'
+                          : 'Kế hoạch LMS của lớp học phần'}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.modalLmsSub,
+                        selectedClass?.lmsInfo?.isOverLimit && { color: '#991b1b' },
+                      ]}
+                    >
+                      Đã ĐK: <Text style={{ fontWeight: '800' }}>{selectedClass.lmsInfo.registeredStandardHours}</Text> / {selectedClass.lmsInfo.totalStandardHours} giờ chuẩn ({selectedClass.lmsInfo.registeredPercent}% • Tối đa 30% = {selectedClass.lmsInfo.maxAllowedHours}h)
+                      {selectedClass.lmsInfo.isOverLimit ? ' — VƯỢT ĐỊNH MỨC 30%!' : ''}
+                    </Text>
+                    {selectedClass?.lmsInfo?.currentSessionTopic ? (
+                      <Text style={styles.modalLmsSub}>
+                        Nội dung bài giảng: {selectedClass.lmsInfo.currentSessionTopic}
+                      </Text>
+                    ) : null}
+                  </View>
+                )}
               </View>
 
               {/* STATUS SELECTION CHIPS */}
@@ -928,6 +1021,7 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
               <View style={styles.statusSelectGrid}>
                 {[
                   { id: 'on_time', label: 'Đúng giờ', icon: 'checkmark-circle', color: '#2e7d32' },
+                  { id: 'lms', label: 'Học LMS', icon: 'laptop-outline', color: '#0284c7' },
                   { id: 'late', label: 'Đến muộn', icon: 'alert-circle', color: '#e65100' },
                   { id: 'early_leave', label: 'Về sớm', icon: 'time', color: '#f57c00' },
                   { id: 'rescheduled', label: 'Đổi giờ', icon: 'swap-horizontal', color: '#0277bd' },
@@ -950,6 +1044,19 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
                   );
                 })}
               </View>
+
+              {/* CONDITIONAL: LMS NOTICE */}
+              {selectedStatus === 'lms' && (
+                <View style={styles.lmsNoticeBox}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    <Ionicons name="laptop-outline" size={20} color="#0284c7" />
+                    <Text style={styles.lmsNoticeTitle}>Ghi nhận: Học trực tuyến (LMS)</Text>
+                  </View>
+                  <Text style={styles.lmsNoticeSub}>
+                    Buổi học được thực hiện qua hệ thống LMS. Không tính là lỗi vi phạm và hệ thống sẽ không gửi email cảnh báo tới giảng viên.
+                  </Text>
+                </View>
+              )}
 
               {/* CONDITIONAL: ABSENT NOTICE */}
               {selectedStatus === 'absent' && (
@@ -1428,6 +1535,43 @@ const styles = StyleSheet.create({
   },
   absentNoticeTitle: { fontSize: 13, fontWeight: '800', color: '#c62828' },
   absentNoticeSub: { fontSize: 11, color: '#b71c1c', marginTop: 4, lineHeight: 16 },
+  lmsInfoBar: {
+    marginTop: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  lmsInfoBarNormal: {
+    backgroundColor: '#e0f2fe',
+    borderColor: '#7dd3fc',
+  },
+  lmsInfoBarDanger: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#fca5a5',
+  },
+  lmsInfoTitle: { fontSize: 11, fontWeight: '800', color: '#0369a1' },
+  lmsInfoMetric: { fontSize: 11, fontWeight: '600', color: '#0c4a6e' },
+  modalLmsCard: {
+    marginTop: 8,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: '#e0f2fe',
+    borderWidth: 1,
+    borderColor: '#7dd3fc',
+  },
+  modalLmsCardDanger: {
+    backgroundColor: '#fee2e2',
+    borderColor: '#fca5a5',
+  },
+  modalLmsTitle: { fontSize: 12, fontWeight: '800', color: '#0369a1' },
+  modalLmsSub: { fontSize: 11, color: '#0c4a6e', marginTop: 3, lineHeight: 16 },
+  lmsNoticeBox: {
+    marginTop: 10, padding: 12, borderRadius: 10,
+    backgroundColor: '#e0f2fe', borderWidth: 1, borderColor: '#7dd3fc',
+  },
+  lmsNoticeTitle: { fontSize: 13, fontWeight: '800', color: '#0369a1' },
+  lmsNoticeSub: { fontSize: 11, color: '#0c4a6e', marginTop: 4, lineHeight: 16 },
   rescheduledBox: {
     marginTop: 10, padding: 12, borderRadius: 10,
     backgroundColor: '#f5f9ff', borderWidth: 1, borderColor: '#bbdefb',

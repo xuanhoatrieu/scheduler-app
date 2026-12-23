@@ -28,6 +28,7 @@ const connectDB = async () => {
     require('../models/DiemRenLuyen');
     require('../models/Curriculum');
     require('../models/MasterCurriculum');
+    require('../models/AttendanceSession');
     require('../models/StudentAttendance');
     require('../models/HomeroomNotification');
     require('../models/News');
@@ -43,12 +44,16 @@ const connectDB = async () => {
     require('../models/ServiceCatalog');
     require('../models/ServiceRequest');
     require('../models/ServiceRequestLog');
+    require('../models/UserSignature');
+    require('../models/FacultyLeader');
+    require('../models/GraduationWarning');
 
     await sequelize.authenticate();
     console.log('📡 PostgreSQL Connected successfully via Sequelize ORM!');
     
     // Tự động đồng bộ cấu trúc các bảng và thêm các cột mới còn thiếu (tuafStudentId, periodText, ...)
     await sequelize.query('ALTER TABLE "Exams" ADD COLUMN IF NOT EXISTS "idDotThiPhong" INTEGER;').catch(e => console.warn('⚠️ [Migration] Exams.idDotThiPhong:', e.message));
+    await sequelize.query(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'enum_Attendances_status') THEN ALTER TYPE "enum_Attendances_status" ADD VALUE IF NOT EXISTS 'lms'; END IF; END $$;`).catch(e => console.warn('⚠️ [Migration] enum_Attendances_status.lms:', e.message));
     await sequelize.sync({ alter: true });
     console.log('✅ All database models synchronized successfully.');
   } catch (error) {

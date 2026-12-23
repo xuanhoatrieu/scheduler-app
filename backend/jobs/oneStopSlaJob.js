@@ -9,6 +9,8 @@ const {
   notifyOverdueEscalation,
   sendWeeklyOneStopDigestEmail,
 } = require('../services/oneStopNotificationService');
+const { scanAndNotifyDeferredExams } = require('../services/deferredExamService');
+const { scanAndNotifyRetakeClasses } = require('../services/retakeClassAlertService');
 
 const ACTIVE_REQUEST_STATUSES = [
   'submitted',
@@ -108,6 +110,48 @@ function initOneStopCronJobs() {
         }
       } catch (err) {
         console.error('❌ [OneStop SLA] Lỗi quét SLA:', err.message);
+      }
+    },
+    {
+      scheduled: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+    }
+  );
+
+  // Quét sinh viên hoãn thi khớp đợt thi sắp tới lúc 07:30 hàng ngày -> Push nhắc đăng ký Thi ghép
+  cron.schedule(
+    '30 7 * * *',
+    async () => {
+      try {
+        const res = await scanAndNotifyDeferredExams();
+        if (res.pushesQueued > 0) {
+          console.log(
+            `📝 [DeferredExam Cron] Đã quét ${res.scannedStudents} SV: ${res.opportunitiesFound} cơ hội thi ghép, xếp hàng ${res.pushesQueued} Push.`
+          );
+        }
+      } catch (err) {
+        console.error('❌ [DeferredExam Cron] Lỗi quét hoãn thi:', err.message);
+      }
+    },
+    {
+      scheduled: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+    }
+  );
+
+  // Quét sinh viên nợ điểm F trùng lớp sắp mở trước đợt ĐKHP lúc 08:00 Thứ 2 & Thứ 5
+  cron.schedule(
+    '0 8 * * 1,4',
+    async () => {
+      try {
+        const res = await scanAndNotifyRetakeClasses();
+        if (res.pushesQueued > 0) {
+          console.log(
+            `📚 [RetakeClass Cron] Đã quét ${res.scannedStudents} SV: ${res.matchedStudents} SV có môn F mở lớp, xếp hàng ${res.pushesQueued} Push.`
+          );
+        }
+      } catch (err) {
+        console.error('❌ [RetakeClass Cron] Lỗi quét môn F mở lớp:', err.message);
       }
     },
     {

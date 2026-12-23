@@ -418,11 +418,13 @@ export const getExamCandidates = async (idDotThiPhong, idLopTc) => {
 };
 
 /**
- * Lấy bảng điểm danh buổi học đã lưu
+ * Lấy bảng điểm danh buổi học đã lưu (kèm lũy kế % nghỉ ngưỡng 20%)
  */
-export const getSessionAttendance = async (scheduleId, date) => {
+export const getSessionAttendance = async (scheduleId, date, idLopTc = null) => {
   try {
-    const response = await api.get(`/lecturer/attendance?scheduleId=${scheduleId}&date=${date}`);
+    const params = new URLSearchParams({ scheduleId: String(scheduleId), date: String(date) });
+    if (idLopTc) params.append('idLopTc', String(idLopTc));
+    const response = await api.get(`/lecturer/attendance?${params.toString()}`);
     return response.data;
   } catch (error) {
     return { success: false, message: error.response?.data?.message || 'Không thể tải điểm danh buổi học!' };
@@ -439,6 +441,29 @@ export const submitSessionAttendance = async (payload) => {
   } catch (error) {
     return { success: false, message: error.response?.data?.message || 'Không thể lưu điểm danh!' };
   }
+};
+
+/**
+ * Lấy tổng hợp ma trận điểm danh & danh sách SV chạm ngưỡng 20% của cả lớp học phần
+ */
+export const getClassAttendanceSummary = async (idLopTc) => {
+  try {
+    const response = await api.get(`/lecturer/classes/${idLopTc}/attendance/summary`);
+    return response.data;
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Không thể tải tổng hợp điểm danh lớp!' };
+  }
+};
+
+/**
+ * Trả về URL & Header JWT để tải file Excel (.xlsx) danh sách lớp kèm điểm danh
+ */
+export const getClassAttendanceExportConfig = async (idLopTc) => {
+  const token = await SecureStore.getItemAsync('jwt_token');
+  return {
+    url: `${API_BASE_URL}/lecturer/classes/${idLopTc}/attendance/export`,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  };
 };
 
 /**
@@ -1025,6 +1050,172 @@ export const handoverOneStopRequest = async (idOrScan, payload = {}) => {
     return {
       success: false,
       message: error.response?.data?.message || 'Lỗi bàn giao bản giấy!',
+    };
+  }
+};
+
+// ================= CHỮ KÝ ĐIỆN TỬ, DUYỆT ĐƠN GVCN/BCN KHOA & THI GHÉP =================
+
+/** Lấy chữ ký điện tử đã lưu của người dùng hiện tại */
+export const getMySignature = async () => {
+  try {
+    const response = await api.get('/services/signatures/me');
+    return {
+      success: true,
+      hasSignature: Boolean(response.data?.hasSignature),
+      data: response.data?.data || null,
+    };
+  } catch (error) {
+    return { success: false, hasSignature: false, data: null };
+  }
+};
+
+/** Lưu chữ ký điện tử (vẽ tay / tải ảnh) gắn định danh tài khoản */
+export const saveMySignature = async (signatureBase64, method = 'draw') => {
+  try {
+    const response = await api.post('/services/signatures/me', { signatureBase64, method });
+    return {
+      success: true,
+      data: response.data?.data || null,
+      message: response.data?.message || 'Đã lưu chữ ký điện tử!',
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Không thể lưu chữ ký điện tử!',
+    };
+  }
+};
+
+/** Xóa mẫu chữ ký hiện tại */
+export const deleteMySignature = async () => {
+  try {
+    const response = await api.delete('/services/signatures/me');
+    return { success: true, message: response.data?.message || 'Đã xóa chữ ký!' };
+  } catch (error) {
+    return { success: false, message: error.response?.data?.message || 'Không thể xóa chữ ký!' };
+  }
+};
+
+/** Sinh viên: Lấy danh sách môn đã hoãn thi sắp có đợt tổ chức thi ghép */
+export const getDeferredExamOpportunities = async () => {
+  try {
+    const response = await api.get('/services/deferred-exams/opportunities');
+    return {
+      success: true,
+      data: response.data?.data || [],
+      total: response.data?.total || 0,
+    };
+  } catch (error) {
+    return { success: false, data: [], total: 0 };
+  }
+};
+
+/** GVCN: Ký duyệt hoặc từ chối đơn Một cửa của SV lớp chủ nhiệm */
+export const signHomeroomOneStopRequest = async (idLop, requestId, payload = {}) => {
+  try {
+    const response = await api.post(`/services/homeroom/${idLop}/requests/${requestId}/sign`, payload);
+    return {
+      success: true,
+      data: response.data?.data,
+      message: response.data?.message || 'Đã ký duyệt hồ sơ!',
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Không thể ký duyệt hồ sơ!',
+    };
+  }
+};
+
+/** Ban Chủ nhiệm Khoa: Lấy danh sách hồ sơ chờ Khoa ký duyệt / đã ký */
+export const getFacultyOneStopRequests = async (status = null) => {
+  try {
+    const url = status
+      ? `/services/faculty/requests?status=${encodeURIComponent(status)}`
+      : '/services/faculty/requests';
+    const response = await api.get(url);
+    return {
+      success: true,
+      data: response.data?.data || [],
+      faculties: response.data?.faculties || [],
+    };
+  } catch (error) {
+    return {
+      success: false,
+      data: [],
+      message: error.response?.data?.message || 'Không thể tải danh sách hồ sơ của Khoa!',
+    };
+  }
+};
+
+/** Ban Chủ nhiệm Khoa: Ký phê duyệt hoặc từ chối hồ sơ Một cửa */
+export const signFacultyOneStopRequest = async (requestId, payload = {}) => {
+  try {
+    const response = await api.post(`/services/faculty/requests/${requestId}/sign`, payload);
+    return {
+      success: true,
+      data: response.data?.data,
+      message: response.data?.message || 'Ban Chủ nhiệm Khoa đã ký duyệt hồ sơ!',
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Không thể ký duyệt hồ sơ!',
+    };
+  }
+};
+
+// ================= CẢNH BÁO TỐT NGHIỆP & MÔN ĐIỂM F MỞ LỚP =================
+
+/** Sinh viên: Lấy cảnh báo sớm lộ trình tốt nghiệp & khuyến nghị học cải thiện */
+export const getMyGraduationWarning = async () => {
+  try {
+    const response = await api.get('/graduation-warning/me');
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return { success: false, data: null };
+  }
+};
+
+/** Sinh viên: Lấy danh sách môn điểm F chuẩn bị mở lớp trong đợt ĐKHP sắp tới */
+export const getMyRetakeClassOpportunities = async () => {
+  try {
+    const response = await api.get('/retake-classes/opportunities');
+    return { success: true, data: response.data?.data || [], total: response.data?.total || 0 };
+  } catch (error) {
+    return { success: false, data: [], total: 0 };
+  }
+};
+
+/** GVCN: Lấy danh sách cảnh báo tốt nghiệp của lớp chủ nhiệm */
+export const getHomeroomGraduationWarnings = async (idLop) => {
+  try {
+    const response = await api.get(`/lecturer/homeroom/${idLop}/graduation-warnings`);
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Không thể tải cảnh báo tốt nghiệp của lớp!',
+    };
+  }
+};
+
+/** Ban Chủ nhiệm Khoa: Lấy báo cáo tổng hợp cảnh báo tốt nghiệp toàn Khoa */
+export const getFacultyGraduationWarnings = async () => {
+  try {
+    const response = await api.get('/lecturer/faculty/graduation-warnings');
+    return {
+      success: true,
+      data: response.data?.data || [],
+      summary: response.data?.summary || { total: 0, highRisk: 0, attention: 0 },
+      faculties: response.data?.faculties || [],
+    };
+  } catch (error) {
+    return {
+      success: false,
+      data: [],
+      message: error.response?.data?.message || 'Không thể tải báo cáo toàn Khoa!',
     };
   }
 };

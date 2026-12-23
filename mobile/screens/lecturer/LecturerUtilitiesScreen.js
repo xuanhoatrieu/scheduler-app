@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Linking,
+  Modal,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -11,7 +12,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { getMyOneStopStaffRole, getTeachingPayment } from '../../services/api';
+import {
+  getFacultyGraduationWarnings,
+  getMyOneStopStaffRole,
+  getTeachingPayment,
+} from '../../services/api';
 import { Colors } from '../../theme/colors';
 
 export default function LecturerUtilitiesScreen({ user, onNavigate }) {
@@ -23,10 +28,24 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
   });
   const [oneStopRole, setOneStopRole] = useState({
     isAssignedStaff: false,
+    isFacultyLeader: false,
+    facultyPendingCount: 0,
     assignedServices: [],
     pendingCount: 0,
   });
+  const [facultyWarnModal, setFacultyWarnModal] = useState(false);
+  const [facultyWarnData, setFacultyWarnData] = useState({ summary: { total: 0, highRisk: 0, attention: 0 }, data: [] });
   const [refreshing, setRefreshing] = useState(false);
+
+  const openFacultyWarnings = async () => {
+    const res = await getFacultyGraduationWarnings();
+    if (res.success) {
+      setFacultyWarnData({ summary: res.summary, data: res.data || [] });
+      setFacultyWarnModal(true);
+    } else {
+      Alert.alert('Thông báo', res.message || 'Không thể tải báo cáo cảnh báo tốt nghiệp Khoa!');
+    }
+  };
 
   const loadWorkload = async () => {
     try {
@@ -40,6 +59,8 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
       if (roleRes && roleRes.success) {
         setOneStopRole({
           isAssignedStaff: Boolean(roleRes.isAssignedStaff),
+          isFacultyLeader: Boolean(roleRes.isFacultyLeader),
+          facultyPendingCount: Number(roleRes.facultyPendingCount) || 0,
           assignedServices: roleRes.assignedServices || [],
           pendingCount: Number(roleRes.pendingCount) || 0,
         });
@@ -192,17 +213,17 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
             <Text style={styles.gridDesc}>Văn bản & biểu mẫu chuẩn</Text>
           </TouchableOpacity>
 
-          {/* 5. XỬ LÝ MỘT CỬA SỐ (CHỈ HIỆN VỚI CHUYÊN VIÊN ĐƯỢC ADMIN GÁN QUYỀN THỤ LÝ) */}
-          {oneStopRole.isAssignedStaff && (
+          {/* 5. XỬ LÝ MỘT CỬA SỐ & BCN KHOA KÝ DUYỆT */}
+          {(oneStopRole.isAssignedStaff || oneStopRole.isFacultyLeader) && (
             <TouchableOpacity
               style={styles.gridCard}
               activeOpacity={0.8}
               onPress={() => onNavigate('StaffOneStop')}
             >
-              {oneStopRole.pendingCount > 0 && (
+              {(oneStopRole.pendingCount + oneStopRole.facultyPendingCount) > 0 && (
                 <View style={[styles.comingSoonBadge, { backgroundColor: '#dc2626' }]}>
                   <Text style={[styles.comingSoonText, { color: '#fff' }]}>
-                    {oneStopRole.pendingCount} chờ duyệt
+                    {oneStopRole.pendingCount + oneStopRole.facultyPendingCount} chờ duyệt
                   </Text>
                 </View>
               )}
@@ -210,7 +231,22 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
                 <Ionicons name="file-tray-full" size={24} color="#166534" />
               </View>
               <Text style={styles.gridTitle}>Xử Lý Một Cửa</Text>
-              <Text style={styles.gridDesc}>Duyệt hồ sơ SV & SLA</Text>
+              <Text style={styles.gridDesc}>Duyệt hồ sơ SV &amp; Ký Khoa</Text>
+            </TouchableOpacity>
+          )}
+
+          {/* 5B. CẢNH BÁO TỐT NGHIỆP TOÀN KHOA (DÀNH CHO BAN CHỦ NHIỆM KHOA) */}
+          {oneStopRole.isFacultyLeader && (
+            <TouchableOpacity
+              style={styles.gridCard}
+              activeOpacity={0.8}
+              onPress={openFacultyWarnings}
+            >
+              <View style={[styles.gridIconWrap, { backgroundColor: '#fef2f2' }]}>
+                <Ionicons name="warning" size={24} color="#dc2626" />
+              </View>
+              <Text style={styles.gridTitle}>Cảnh Báo Tốt Nghiệp</Text>
+              <Text style={styles.gridDesc}>Theo dõi SV sắp ra trường (Khoa)</Text>
             </TouchableOpacity>
           )}
 
@@ -319,6 +355,65 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
           </TouchableOpacity>
         </View>
       </ScrollView>
+
+      {/* MODAL BÁO CÁO CẢNH BÁO TỐT NGHIỆP TOÀN KHOA (BCN KHOA) */}
+      <Modal
+        visible={facultyWarnModal}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setFacultyWarnModal(false)}
+      >
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.5)', justifyContent: 'flex-end' }}>
+          <View style={{ backgroundColor: '#fff', borderTopLeftRadius: 22, borderTopRightRadius: 22, padding: 18, maxHeight: '82%' }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: Colors.textPrimary }}>
+                  Cảnh Báo Tốt Nghiệp Toàn Khoa
+                </Text>
+                <Text style={{ fontSize: 12, color: Colors.textSecondary }}>
+                  Nguy cơ cao: {facultyWarnData.summary?.highRisk || 0} • Cần lưu ý: {facultyWarnData.summary?.attention || 0}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setFacultyWarnModal(false)}>
+                <Ionicons name="close-circle" size={28} color="#64748b" />
+              </TouchableOpacity>
+            </View>
+            <ScrollView>
+              {(facultyWarnData.data || []).length === 0 ? (
+                <Text style={{ textAlign: 'center', color: Colors.textMuted, paddingVertical: 30 }}>
+                  Hiện chưa có sinh viên nào bị cảnh báo tốt nghiệp thuộc Khoa quản lý.
+                </Text>
+              ) : (
+                (facultyWarnData.data || []).map((st, idx) => (
+                  <View
+                    key={st.id || idx}
+                    style={{
+                      padding: 10,
+                      borderRadius: 10,
+                      marginBottom: 8,
+                      backgroundColor: st.riskLevel === 'high_risk' ? '#fef2f2' : '#fffbeb',
+                      borderWidth: 1,
+                      borderColor: st.riskLevel === 'high_risk' ? '#fecaca' : '#fde68a',
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0f172a' }}>
+                      {st.studentName} ({st.studentCode}) • {st.studentClass}
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>
+                      Tín chỉ: {st.passedCredits}/{st.totalCreditsRequired} • CPA: {st.cpa ?? '—'} • Nợ {st.failedCoursesCount} môn F
+                    </Text>
+                    {Array.isArray(st.recommendationsJson) && st.recommendationsJson[0] ? (
+                      <Text style={{ fontSize: 11.5, color: '#991b1b', marginTop: 3 }}>
+                        • {st.recommendationsJson[0]}
+                      </Text>
+                    ) : null}
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

@@ -55,6 +55,39 @@ const INITIAL_SERVICES = [
     requiresAttachment: 'none',
     attachmentGuide: '',
     allowAlumni: false,
+    approvalFlow: ['student'],
+    isActive: true,
+  },
+  {
+    code: 'DANG_KY_THI_GHEP',
+    name: 'Đơn đăng ký thi ghép / thi bổ sung (Sinh viên đã hoãn thi)',
+    department: 'KHAO_THI',
+    icon: 'calendar-outline',
+    description:
+      'Đăng ký dự thi ghép cùng các lớp tổ chức thi trong đợt thi sắp tới dành cho sinh viên đã được duyệt hoãn thi học phần. Thông tin cá nhân và chữ ký điện tử được tự động chèn sẵn vào đơn.',
+    displayOrder: 2,
+    slaHours: 48,
+    assigneeName: 'Chuyên viên Phòng Khảo thí & ĐBCL',
+    assigneeEmail: 'khaothi@tuaf.edu.vn',
+    assigneePhone: '0208.3855.333',
+    leaderName: 'Trưởng phòng Khảo thí & ĐBCL',
+    leaderEmail: 'truongphong.khaothi@tuaf.edu.vn',
+    isPaid: false,
+    feeAmount: 0,
+    postalFeeAmount: 0,
+    bankAccountInfo: DEFAULT_BANK_INFO,
+    deliveryOptions: ['digital_pdf'],
+    pickupLocation: 'Phòng Khảo thí & ĐBCL (Nhà Trung tâm)',
+    formSchema: [
+      { name: 'courseName', key: 'courseName', label: 'Tên học phần đăng ký thi ghép', type: 'text', required: true },
+      { name: 'courseCode', key: 'courseCode', label: 'Mã học phần', type: 'text', required: false },
+      { name: 'examBatchName', key: 'examBatchName', label: 'Đợt thi dự kiến thi ghép', type: 'text', required: true },
+      { name: 'deferredReason', key: 'deferredReason', label: 'Ghi chú / Thông tin đợt hoãn thi trước đó', type: 'text', required: false },
+    ],
+    requiresAttachment: 'none',
+    attachmentGuide: '',
+    allowAlumni: false,
+    approvalFlow: ['student'],
     isActive: true,
   },
   {
@@ -103,6 +136,7 @@ const INITIAL_SERVICES = [
     requiresAttachment: 'optional',
     attachmentGuide: 'Đề cương thực tập hoặc công văn tiếp nhận của đơn vị (nếu có).',
     allowAlumni: false,
+    approvalFlow: ['student', 'gvcn'],
     isActive: true,
   },
   {
@@ -237,6 +271,7 @@ const INITIAL_SERVICES = [
     requiresAttachment: 'required',
     attachmentGuide: 'Giấy ra viện, giấy xác nhận y tế hoặc minh chứng sự việc đột xuất.',
     allowAlumni: false,
+    approvalFlow: ['student', 'gvcn', 'faculty'],
     isActive: false,
   },
   {
@@ -292,6 +327,7 @@ const INITIAL_SERVICES = [
     requiresAttachment: 'required',
     attachmentGuide: 'Đơn có chữ ký xác nhận của phụ huynh và giấy tờ minh chứng (nếu bảo lưu vì lý do y tế/NVQS).',
     allowAlumni: false,
+    approvalFlow: ['student', 'gvcn', 'faculty'],
     isActive: false,
   },
   {
@@ -440,11 +476,23 @@ async function seedInitialServices() {
             row.formSchema = nextSchema;
           }
         }
+        if (!Array.isArray(row.approvalFlow) || row.approvalFlow.length === 0) {
+          const tpl = INITIAL_SERVICES.find((s) => s.code === row.code);
+          row.approvalFlow = tpl?.approvalFlow || ['student'];
+          changed = true;
+        }
         if (changed) {
           await row.save();
         }
       }
-      return { seeded: false, count: existingRows.length };
+      // Bổ sung các thủ tục mới (VD: DANG_KY_THI_GHEP) nếu DB cũ chưa có
+      const existingCodes = new Set(existingRows.map((r) => r.code));
+      const missingServices = INITIAL_SERVICES.filter((s) => !existingCodes.has(s.code));
+      if (missingServices.length > 0) {
+        await ServiceCatalog.bulkCreate(missingServices);
+        console.log(`✅ [OneStopSeeder] Đã bổ sung ${missingServices.length} thủ tục Một cửa mới: ${missingServices.map((s) => s.code).join(', ')}`);
+      }
+      return { seeded: missingServices.length > 0, count: existingRows.length + missingServices.length };
     }
 
     await ServiceCatalog.bulkCreate(INITIAL_SERVICES);

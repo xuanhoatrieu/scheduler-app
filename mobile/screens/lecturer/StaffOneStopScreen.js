@@ -15,10 +15,12 @@ import {
 } from 'react-native';
 import {
   confirmOneStopPayment,
+  getFacultyOneStopRequests,
   getStaffOneStopRequests,
   handoverOneStopRequest,
   processOneStopRequest,
   rejectOneStopPayment,
+  signFacultyOneStopRequest,
 } from '../../services/api';
 import { Colors } from '../../theme/colors';
 
@@ -40,6 +42,8 @@ const OVERDUE_REASONS = [
 
 export default function StaffOneStopScreen({ onBack }) {
   const [requests, setRequests] = useState([]);
+  const [facultyRequests, setFacultyRequests] = useState([]);
+  const [viewScope, setViewScope] = useState('staff'); // 'staff' | 'faculty'
   const [stats, setStats] = useState({});
   const [filterMode, setFilterMode] = useState('all'); // 'all' | 'payment_review' | 'processing' | 'overdue'
   const [loading, setLoading] = useState(true);
@@ -63,10 +67,16 @@ export default function StaffOneStopScreen({ onBack }) {
       if (filterMode === 'processing') params.status = 'processing';
       if (filterMode === 'overdue') params.overdue = 'true';
 
-      const res = await getStaffOneStopRequests(params);
+      const [res, facRes] = await Promise.all([
+        getStaffOneStopRequests(params),
+        getFacultyOneStopRequests(),
+      ]);
       if (res.success) {
         setRequests(res.data || []);
         setStats(res.stats || {});
+      }
+      if (facRes.success) {
+        setFacultyRequests(facRes.data || []);
       }
     } finally {
       setLoading(false);
@@ -178,6 +188,25 @@ export default function StaffOneStopScreen({ onBack }) {
     }
   };
 
+  const handleFacultySign = async (reqItem, approved) => {
+    setSaving(true);
+    try {
+      const res = await signFacultyOneStopRequest(reqItem.id, {
+        approved,
+        note: staffNote.trim(),
+      });
+      if (!res.success) {
+        Alert.alert('Chưa thể ký duyệt', res.message || 'Vui lòng tạo chữ ký điện tử trong mục Hồ sơ trước!');
+        return;
+      }
+      setSelectedReq(null);
+      await loadList();
+      Alert.alert('Thành công', res.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleQuickHandover = async () => {
     if (!quickQrInput.trim()) {
       Alert.alert('Nhập mã bàn giao', 'Vui lòng nhập mã QR nhận bản giấy hoặc Mã hồ sơ!');
@@ -210,7 +239,95 @@ export default function StaffOneStopScreen({ onBack }) {
         </View>
       </View>
 
+      {/* CHUYỂN CHẾ ĐỘ: CHUYÊN VIÊN PHÒNG / BCN KHOA KÝ DUYỆT */}
+      {facultyRequests.length > 0 && (
+        <View style={{ flexDirection: 'row', paddingHorizontal: 14, paddingTop: 10, gap: 8 }}>
+          <TouchableOpacity
+            style={{
+              flex: 1,
+              paddingVertical: 8,
+              borderRadius: 10,
+              alignItems: 'center',
+              backgroundColor: viewScope === 'staff' ? '#166534' : '#e2e8f0',
+            }}
+            onPress={() => setViewScope('staff')}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: viewScope === 'staff' ? '#fff' : '#334155' }}>
+              🏢 Phòng ban ({requests.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={{
+              flex: 1,
+              paddingVertical: 8,
+              borderRadius: 10,
+              alignItems: 'center',
+              backgroundColor: viewScope === 'faculty' ? '#6d28d9' : '#e2e8f0',
+            }}
+            onPress={() => setViewScope('faculty')}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: viewScope === 'faculty' ? '#fff' : '#334155' }}>
+              ✍️ BCN Khoa ký ({facultyRequests.filter((r) => r.status === 'pending_faculty').length})
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* BANNER DANH SÁCH CHỜ BCN KHOA KÝ DUYỆT */}
+      {viewScope === 'faculty' && (
+        <ScrollView style={{ flex: 1, paddingHorizontal: 14, paddingTop: 10 }}>
+          {facultyRequests.map((item) => (
+            <View
+              key={item.id}
+              style={{
+                backgroundColor: '#fff',
+                borderRadius: 12,
+                padding: 12,
+                marginBottom: 10,
+                borderWidth: 1,
+                borderColor: item.status === 'pending_faculty' ? '#c4b5fd' : '#e2e8f0',
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#6d28d9' }}>
+                #{item.requestCode} • {item.status === 'pending_faculty' ? '✍️ Chờ BCN Khoa ký duyệt' : item.status}
+              </Text>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: '#0f172a', marginTop: 3 }}>
+                {item.serviceName}
+              </Text>
+              <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+                SV: {item.studentFullName} ({item.studentUsername}) • Lớp {item.studentClass}
+              </Text>
+              {item.gvcnSignedBy ? (
+                <Text style={{ fontSize: 11.5, color: '#166534', marginTop: 4 }}>
+                  ✔ GVCN đã ký: {item.gvcnSignedBy} {item.homeroomNote ? `— "${item.homeroomNote}"` : ''}
+                </Text>
+              ) : null}
+              {item.status === 'pending_faculty' && (
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                  <TouchableOpacity
+                    style={{ flex: 1, backgroundColor: '#dc2626', paddingVertical: 9, borderRadius: 8, alignItems: 'center' }}
+                    disabled={saving}
+                    onPress={() => handleFacultySign(item, false)}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>❌ Từ chối</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ flex: 1.6, backgroundColor: '#6d28d9', paddingVertical: 9, borderRadius: 8, alignItems: 'center' }}
+                    disabled={saving}
+                    onPress={() => handleFacultySign(item, true)}
+                  >
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>✍️ Ký Duyệt &amp; Chuyển Phòng</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          ))}
+        </ScrollView>
+      )}
+
       {/* KPI STRIP */}
+      {viewScope === 'staff' && (
+      <>
       <View style={styles.kpiRow}>
         <View style={styles.kpiBox}>
           <Text style={styles.kpiVal}>{stats.total || 0}</Text>
@@ -321,6 +438,8 @@ export default function StaffOneStopScreen({ onBack }) {
             })
           )}
         </ScrollView>
+      )}
+      </>
       )}
 
       {/* MODAL XỬ LÝ HỒ SƠ */}

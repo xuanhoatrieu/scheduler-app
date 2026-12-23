@@ -448,6 +448,7 @@ async function sendInspectorReportEmail({ from, to, periodType = 'daily', custom
     let late = 0;
     let earlyLeave = 0;
     let absent = 0;
+    let lms = 0;
     let rescheduledPermitted = 0;
     let rescheduledUnpermitted = 0;
     let substitute = 0;
@@ -468,6 +469,10 @@ async function sendInspectorReportEmail({ from, to, periodType = 'daily', custom
 
       if (r.status === 'on_time') {
         onTime++;
+      } else if (r.status === 'lms') {
+        lms++;
+        statusText = 'Học LMS (Trực tuyến)';
+        statusColor = '#0284c7';
       } else if (r.status === 'late') {
         late++;
         isViolation = true;
@@ -523,6 +528,7 @@ async function sendInspectorReportEmail({ from, to, periodType = 'daily', custom
     const summary = {
       totalChecked,
       onTime,
+      lms,
       late,
       earlyLeave,
       absent,

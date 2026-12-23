@@ -16,16 +16,20 @@ import {
 import {
   getHomeroomAlerts,
   getHomeroomClasses,
+  getHomeroomGraduationWarnings,
   getHomeroomOneStopRequests,
   getHomeroomRegistration,
   getHomeroomTuition,
   markHomeroomAlertRead,
+  signHomeroomOneStopRequest,
   submitHomeroomOneStopNote,
 } from '../../services/api';
 import StudentTuitionDetailModal from '../../components/StudentTuitionDetailModal';
 import { Colors } from '../../theme/colors';
 
 const ONESTOP_STATUS_META = {
+  PENDING_GVCN: { label: '✍️ Chờ GVCN ký', color: '#b45309', bg: '#fef3c7' },
+  PENDING_FACULTY: { label: 'Chờ BCN Khoa ký', color: '#6d28d9', bg: '#ede9fe' },
   SUBMITTED: { label: 'Mới tiếp nhận', color: '#0284c7', bg: '#e0f2fe' },
   PROCESSING: { label: 'Đang xử lý', color: '#d97706', bg: '#fef3c7' },
   NEED_MORE_INFO: { label: 'Yêu cầu bổ sung', color: '#e11d48', bg: '#ffe4e6' },
@@ -89,6 +93,11 @@ export default function HomeroomScreen({ user }) {
   const [homeroomNoteText, setHomeroomNoteText] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
+  // Tab 5: Early Graduation Warnings (GVCN)
+  const [gradData, setGradData] = useState(null);
+  const [gradLoading, setGradLoading] = useState(false);
+  const [gradFilter, setGradFilter] = useState('all'); // 'all' | 'high_risk' | 'attention' | 'safe'
+
   const [searchQuery, setSearchQuery] = useState('');
 
   // 1. Load classes first
@@ -133,6 +142,32 @@ export default function HomeroomScreen({ user }) {
       const res = await getHomeroomOneStopRequests(selectedClassId);
       if (res.success) setOneStopData(res.data);
       setOneStopLoading(false);
+    } else if (activeSubTab === 'grad_warning') {
+      if (!selectedClassId) return;
+      setGradLoading(true);
+      const res = await getHomeroomGraduationWarnings(selectedClassId);
+      if (res.success) setGradData(res.data);
+      setGradLoading(false);
+    }
+  };
+
+  const handleGvcnSignRequest = async (reqItem, approved) => {
+    if (!selectedClassId || !reqItem) return;
+    setSavingNote(true);
+    try {
+      const res = await signHomeroomOneStopRequest(selectedClassId, reqItem.id, {
+        approved,
+        note: homeroomNoteText.trim(),
+      });
+      if (!res.success) {
+        Alert.alert('Chưa thể ký duyệt', res.message || 'Vui lòng tạo chữ ký điện tử trong mục Hồ sơ trước!');
+        return;
+      }
+      setSelectedOneStopReq(null);
+      await loadTabData();
+      Alert.alert('Thành công', res.message);
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -314,66 +349,91 @@ export default function HomeroomScreen({ user }) {
         </View>
       )}
 
-      {/* 3 SUB-TABS SELECTOR */}
+      {/* SUB-TABS SELECTOR */}
       <View style={styles.tabBarWrap}>
-        <TouchableOpacity
-          style={[styles.subTabBtn, activeSubTab === 'registration' && styles.subTabActive]}
-          onPress={() => setActiveSubTab('registration')}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabBarScrollContent}
         >
-          <Ionicons
-            name={activeSubTab === 'registration' ? 'book' : 'book-outline'}
-            size={16}
-            color={activeSubTab === 'registration' ? Colors.primary : Colors.textMuted}
-          />
-          <Text style={[styles.subTabText, activeSubTab === 'registration' && styles.subTabTextActive]}>
-            Đăng ký học
-          </Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.subTabBtn, activeSubTab === 'registration' && styles.subTabActive]}
+            onPress={() => setActiveSubTab('registration')}
+          >
+            <Ionicons
+              name={activeSubTab === 'registration' ? 'book' : 'book-outline'}
+              size={15}
+              color={activeSubTab === 'registration' ? Colors.primary : Colors.textMuted}
+            />
+            <Text style={[styles.subTabText, activeSubTab === 'registration' && styles.subTabTextActive]}>
+              Đăng ký học
+            </Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[styles.subTabBtn, activeSubTab === 'tuition' && styles.subTabActive]}
-          onPress={() => setActiveSubTab('tuition')}
-        >
-          <Ionicons
-            name={activeSubTab === 'tuition' ? 'wallet' : 'wallet-outline'}
-            size={16}
-            color={activeSubTab === 'tuition' ? Colors.primary : Colors.textMuted}
-          />
-          <Text style={[styles.subTabText, activeSubTab === 'tuition' && styles.subTabTextActive]}>
-            Học phí
-          </Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.subTabBtn, activeSubTab === 'tuition' && styles.subTabActive]}
+            onPress={() => setActiveSubTab('tuition')}
+          >
+            <Ionicons
+              name={activeSubTab === 'tuition' ? 'wallet' : 'wallet-outline'}
+              size={15}
+              color={activeSubTab === 'tuition' ? Colors.primary : Colors.textMuted}
+            />
+            <Text style={[styles.subTabText, activeSubTab === 'tuition' && styles.subTabTextActive]}>
+              Học phí
+            </Text>
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[styles.subTabBtn, activeSubTab === 'alerts' && styles.subTabActive]}
-          onPress={() => setActiveSubTab('alerts')}
-        >
-          <Ionicons
-            name={activeSubTab === 'alerts' ? 'notifications' : 'notifications-outline'}
-            size={15}
-            color={activeSubTab === 'alerts' ? Colors.primary : Colors.textMuted}
-          />
-          <Text style={[styles.subTabText, activeSubTab === 'alerts' && styles.subTabTextActive]}>
-            Điểm danh
-          </Text>
-          {alerts.filter(a => !a.isRead).length > 0 && (
-            <View style={styles.unreadDot} />
-          )}
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.subTabBtn, activeSubTab === 'alerts' && styles.subTabActive]}
+            onPress={() => setActiveSubTab('alerts')}
+          >
+            <Ionicons
+              name={activeSubTab === 'alerts' ? 'notifications' : 'notifications-outline'}
+              size={15}
+              color={activeSubTab === 'alerts' ? Colors.primary : Colors.textMuted}
+            />
+            <Text style={[styles.subTabText, activeSubTab === 'alerts' && styles.subTabTextActive]}>
+              Điểm danh
+            </Text>
+            {alerts.filter(a => !a.isRead).length > 0 && (
+              <View style={styles.unreadDot} />
+            )}
+          </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[styles.subTabBtn, activeSubTab === 'onestop' && styles.subTabActive]}
-          onPress={() => setActiveSubTab('onestop')}
-        >
-          <Ionicons
-            name={activeSubTab === 'onestop' ? 'document-text' : 'document-text-outline'}
-            size={15}
-            color={activeSubTab === 'onestop' ? Colors.primary : Colors.textMuted}
-          />
-          <Text style={[styles.subTabText, activeSubTab === 'onestop' && styles.subTabTextActive]}>
-            Một cửa
-          </Text>
-        </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.subTabBtn, activeSubTab === 'onestop' && styles.subTabActive]}
+            onPress={() => setActiveSubTab('onestop')}
+          >
+            <Ionicons
+              name={activeSubTab === 'onestop' ? 'document-text' : 'document-text-outline'}
+              size={15}
+              color={activeSubTab === 'onestop' ? Colors.primary : Colors.textMuted}
+            />
+            <Text style={[styles.subTabText, activeSubTab === 'onestop' && styles.subTabTextActive]}>
+              Một cửa
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.subTabBtn, activeSubTab === 'grad_warning' && styles.subTabActive]}
+            onPress={() => setActiveSubTab('grad_warning')}
+          >
+            <Ionicons
+              name={activeSubTab === 'grad_warning' ? 'warning' : 'warning-outline'}
+              size={15}
+              color={activeSubTab === 'grad_warning' ? '#b91c1c' : Colors.textMuted}
+            />
+            <Text
+              style={[
+                styles.subTabText,
+                activeSubTab === 'grad_warning' && { color: '#b91c1c' },
+              ]}
+            >
+              Cảnh báo TN
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
       </View>
 
       {/* SEARCH BAR */}
@@ -965,12 +1025,34 @@ export default function HomeroomScreen({ user }) {
                         Ngày nộp: {reqItem.createdAt ? new Date(reqItem.createdAt).toLocaleDateString('vi-VN') : ''}
                       </Text>
                       <TouchableOpacity
-                        style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: Colors.primary + '15', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          backgroundColor: reqItem.status === 'pending_gvcn' ? '#d97706' : Colors.primary + '15',
+                          paddingHorizontal: 10,
+                          paddingVertical: 6,
+                          borderRadius: 8,
+                        }}
                         onPress={() => handleOpenHomeroomNoteModal(reqItem)}
                       >
-                        <Ionicons name="create-outline" size={14} color={Colors.primary} />
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: Colors.primary }}>
-                          {reqItem.homeroomNote ? 'Sửa ý kiến GVCN' : 'Ghi ý kiến GVCN'}
+                        <Ionicons
+                          name="create-outline"
+                          size={14}
+                          color={reqItem.status === 'pending_gvcn' ? '#fff' : Colors.primary}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: reqItem.status === 'pending_gvcn' ? '#fff' : Colors.primary,
+                          }}
+                        >
+                          {reqItem.status === 'pending_gvcn'
+                            ? '✍️ Ký duyệt GVCN'
+                            : reqItem.homeroomNote
+                            ? 'Sửa ý kiến GVCN'
+                            : 'Ghi ý kiến GVCN'}
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -984,6 +1066,177 @@ export default function HomeroomScreen({ user }) {
                 <Text style={styles.emptyText}>Chưa có hồ sơ Một cửa nào của lớp này</Text>
                 <Text style={styles.emptySub}>
                   Khi sinh viên trong lớp chủ nhiệm gửi yêu cầu Dịch vụ Một cửa (Xin giấy xác nhận, bảo lưu, học bổng...), danh sách sẽ hiển thị tại đây để GVCN theo dõi và ghi ý kiến xác nhận.
+                </Text>
+              </View>
+            )}
+          </ScrollView>
+        )
+      )}
+
+      {/* ========================================================= */}
+      {/* SUB-TAB 5: CẢNH BÁO SỚM TỐT NGHIỆP (GVCN) */}
+      {/* ========================================================= */}
+      {activeSubTab === 'grad_warning' && (
+        gradLoading ? (
+          <View style={styles.centerWrap}>
+            <ActivityIndicator size="large" color={Colors.primary} />
+            <Text style={styles.loadingText}>Đang rà soát tiến độ tốt nghiệp của lớp...</Text>
+          </View>
+        ) : (
+          <ScrollView
+            contentContainerStyle={{ paddingBottom: 32 }}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[Colors.primary]} />}
+          >
+            {gradData?.summary && (
+              <View style={styles.kpiContainer}>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiVal}>{gradData.summary.total || 0}</Text>
+                  <Text style={styles.kpiLbl}>Đang học</Text>
+                  <Text style={styles.kpiSubLbl}>{gradData.degreeLabel || 'CTĐT'}</Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={[styles.kpiVal, { color: '#b91c1c' }]}>{gradData.summary.highRisk || 0}</Text>
+                  <Text style={styles.kpiLbl}>Nguy cơ cao</Text>
+                  <Text style={styles.kpiSubLbl}>Cần xử lý gấp</Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={[styles.kpiVal, { color: '#d97706' }]}>{gradData.summary.attention || 0}</Text>
+                  <Text style={styles.kpiLbl}>Cần lưu ý</Text>
+                  <Text style={styles.kpiSubLbl}>Nợ môn / CĐR</Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={[styles.kpiVal, { color: '#15803d' }]}>{gradData.summary.safe || 0}</Text>
+                  <Text style={styles.kpiLbl}>An toàn</Text>
+                  <Text style={styles.kpiSubLbl}>Đúng tiến độ</Text>
+                </View>
+              </View>
+            )}
+
+            {gradData?.students && gradData.students.length > 0 && (
+              <View style={styles.statusFilterWrap}>
+                <TouchableOpacity
+                  style={[styles.filterChip, gradFilter === 'all' && styles.filterChipActive]}
+                  onPress={() => setGradFilter('all')}
+                >
+                  <Text style={[styles.filterChipText, gradFilter === 'all' && styles.filterChipTextActive]}>
+                    Tất cả ({gradData.students.length})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.filterChip, gradFilter === 'high_risk' && styles.filterChipActiveRed]}
+                  onPress={() => setGradFilter('high_risk')}
+                >
+                  <Text style={[styles.filterChipText, gradFilter === 'high_risk' && styles.filterChipTextActive]}>
+                    🔴 Nguy cơ cao ({gradData.summary?.highRisk || 0})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.filterChip, gradFilter === 'attention' && styles.filterChipActiveWarning]}
+                  onPress={() => setGradFilter('attention')}
+                >
+                  <Text style={[styles.filterChipText, gradFilter === 'attention' && styles.filterChipTextActive]}>
+                    🟠 Cần lưu ý ({gradData.summary?.attention || 0})
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.filterChip, gradFilter === 'safe' && styles.filterChipActive]}
+                  onPress={() => setGradFilter('safe')}
+                >
+                  <Text style={[styles.filterChipText, gradFilter === 'safe' && styles.filterChipTextActive]}>
+                    🟢 An toàn ({gradData.summary?.safe || 0})
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {(gradData?.students || [])
+              .filter(s => gradFilter === 'all' || s.riskLevel === gradFilter)
+              .filter(
+                s =>
+                  !searchQuery ||
+                  (s.studentName && s.studentName.toLowerCase().includes(searchQuery.toLowerCase())) ||
+                  (s.studentCode && s.studentCode.toLowerCase().includes(searchQuery.toLowerCase()))
+              )
+              .map((stu, idx) => {
+                const isHigh = stu.riskLevel === 'high_risk';
+                const isAtt = stu.riskLevel === 'attention';
+                const riskColor = isHigh ? '#b91c1c' : isAtt ? '#b45309' : '#15803d';
+                const riskBg = isHigh ? '#fee2e2' : isAtt ? '#fef3c7' : '#dcfce7';
+                const riskLabel = isHigh ? '🔴 Nguy cơ cao' : isAtt ? '🟠 Cần lưu ý' : '🟢 An toàn';
+
+                return (
+                  <View
+                    key={stu.studentCode || idx}
+                    style={[
+                      styles.regCard,
+                      isHigh && { borderColor: '#fca5a5', backgroundColor: '#fffbfa' },
+                      isAtt && { borderColor: '#fcd34d', backgroundColor: '#fffdf7' },
+                    ]}
+                  >
+                    <View style={styles.regCardHeader}>
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={styles.stuName}>{stu.studentName}</Text>
+                        <Text style={styles.stuCode}>
+                          {stu.studentCode} • {stu.degreeLabel || 'ĐH'}
+                        </Text>
+                      </View>
+                      <View
+                        style={[
+                          styles.statusBadge,
+                          { backgroundColor: riskBg, borderColor: riskColor + '40', paddingHorizontal: 8, paddingVertical: 4 },
+                        ]}
+                      >
+                        <Text style={[styles.statusBadgeText, { color: riskColor }]}>{riskLabel}</Text>
+                      </View>
+                    </View>
+
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        gap: 10,
+                        marginTop: 8,
+                        paddingTop: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: '#f1f5f9',
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, color: Colors.textPrimary, fontWeight: '700' }}>
+                        TC: {stu.passedCredits}/{stu.totalCreditsRequired} ({stu.progressPercent}%)
+                      </Text>
+                      <Text style={{ fontSize: 12, color: stu.cpa != null && stu.cpa < 2.0 ? '#b91c1c' : Colors.textPrimary, fontWeight: '700' }}>
+                        CPA: {stu.cpa != null ? stu.cpa : '—'}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: stu.failedCoursesCount > 0 ? '#b91c1c' : '#15803d', fontWeight: '700' }}>
+                        Môn F: {stu.failedCoursesCount || 0}
+                      </Text>
+                    </View>
+
+                    {stu.missingStandards && stu.missingStandards.length > 0 && (
+                      <Text style={{ fontSize: 11, color: '#92400e', marginTop: 6 }}>
+                        Thiếu CĐR: {stu.missingStandards.join(', ')}
+                      </Text>
+                    )}
+
+                    {stu.recommendations && stu.recommendations.length > 0 && (
+                      <View style={{ marginTop: 6, backgroundColor: '#f8fafc', padding: 8, borderRadius: 8 }}>
+                        {stu.recommendations.slice(0, 2).map((rec, rIdx) => (
+                          <Text key={rIdx} style={{ fontSize: 11, color: Colors.textSecondary, lineHeight: 16 }}>
+                            • {rec}
+                          </Text>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+
+            {(!gradData?.students || gradData.students.length === 0) && (
+              <View style={styles.emptyWrap}>
+                <Ionicons name="school-outline" size={56} color={Colors.borderLight} />
+                <Text style={styles.emptyText}>Chưa có dữ liệu rà soát tốt nghiệp</Text>
+                <Text style={styles.emptySub}>
+                  Hệ thống tự động đối soát tín chỉ tích lũy, điểm F, CPA và 4 chuẩn đầu ra cho từng sinh viên đang học trong lớp chủ nhiệm.
                 </Text>
               </View>
             )}
@@ -1040,6 +1293,41 @@ export default function HomeroomScreen({ user }) {
               value={homeroomNoteText}
               onChangeText={setHomeroomNoteText}
             />
+
+            {selectedOneStopReq?.status === 'pending_gvcn' && (
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    backgroundColor: '#dc2626',
+                    paddingVertical: 12,
+                    borderRadius: 10,
+                    alignItems: 'center',
+                    opacity: savingNote ? 0.6 : 1,
+                  }}
+                  disabled={savingNote}
+                  onPress={() => handleGvcnSignRequest(selectedOneStopReq, false)}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>❌ Từ chối</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    flex: 1.5,
+                    backgroundColor: '#166534',
+                    paddingVertical: 12,
+                    borderRadius: 10,
+                    alignItems: 'center',
+                    opacity: savingNote ? 0.6 : 1,
+                  }}
+                  disabled={savingNote}
+                  onPress={() => handleGvcnSignRequest(selectedOneStopReq, true)}
+                >
+                  <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                    ✍️ Ký Xác Nhận &amp; Chuyển Tiếp
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
 
             <TouchableOpacity
               style={{
@@ -1252,13 +1540,19 @@ const styles = StyleSheet.create({
 
   // SUB-TABS SELECTOR
   tabBarWrap: {
-    flexDirection: 'row', backgroundColor: Colors.surface,
-    paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: Colors.borderLight,
+    backgroundColor: Colors.surface,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderLight,
+  },
+  tabBarScrollContent: {
+    paddingHorizontal: 14,
     gap: 8,
+    alignItems: 'center',
   },
   subTabBtn: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4,
-    paddingVertical: 8, borderRadius: 10, backgroundColor: '#f5f5f5',
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
+    paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: '#f5f5f5',
   },
   subTabActive: { backgroundColor: Colors.primary + '15' },
   subTabText: { fontSize: 12, fontWeight: '700', color: Colors.textMuted },

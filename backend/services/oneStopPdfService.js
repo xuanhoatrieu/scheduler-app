@@ -227,7 +227,178 @@ function renderVerificationPageHtml({ request, service, baseUrl = 'https://sched
 </html>`;
 }
 
+/**
+ * Dựng bản Đơn Điện Tử HTML đầy đủ tiếng Việt có dấu, tự động điền thông tin từ hệ thống,
+ * nhúng trực tiếp hình ảnh chữ ký điện tử của Sinh viên, GVCN và Ban Chủ nhiệm Khoa (không cần in/scan lại)
+ * kèm mã QR xác thực nội bộ /verify/:code.
+ */
+function renderSignedApplicationFormHtml({
+  request,
+  service,
+  signatures = {},
+  baseUrl = 'https://scheduler.tuaf.edu.vn',
+} = {}) {
+  const verifyUrl = request?.verifyQrCode
+    ? `${baseUrl.replace(/\/+$/, '')}/verify/${encodeURIComponent(request.verifyQrCode)}`
+    : `${baseUrl.replace(/\/+$/, '')}/onegate`;
+  const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=${encodeURIComponent(
+    verifyUrl
+  )}`;
+  const fmtDate = (d) =>
+    d
+      ? new Date(d).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+      : '';
+
+  const formData = request?.formData && typeof request.formData === 'object' ? request.formData : {};
+  const schemaFields = Array.isArray(service?.formSchema) ? service.formSchema : [];
+  const labelByKey = new Map();
+  for (const f of schemaFields) {
+    labelByKey.set(f.name || f.key, f.label || f.name || f.key);
+  }
+
+  const formRowsHtml = Object.entries(formData)
+    .filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
+    .map(
+      ([k, val]) => `
+      <tr>
+        <td class="lbl">${escapeHtml(labelByKey.get(k) || k)}:</td>
+        <td class="val">${escapeHtml(val)}</td>
+      </tr>`
+    )
+    .join('');
+
+  const sigImgTag = (src) => {
+    if (!src) return '<div class="sig-empty">Chưa ký</div>';
+    const safeSrc = String(src).trim();
+    if (!safeSrc.startsWith('data:image/') && !safeSrc.startsWith('/uploads/onegate/signatures/')) {
+      return '<div class="sig-empty">Đã xác nhận điện tử</div>';
+    }
+    return `<img class="sig-img" src="${escapeHtml(safeSrc)}" alt="Chữ ký điện tử" />`;
+  };
+
+  const flow = Array.isArray(request?.approvalFlow) ? request.approvalFlow : ['student'];
+  const needsGvcn = flow.includes('gvcn');
+  const needsFaculty = flow.includes('faculty');
+
+  return `<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <title>Đơn điện tử #${escapeHtml(request?.requestCode || '')} — TUAF</title>
+  <style>
+    body { font-family: 'Times New Roman', Times, serif; background: #fff; color: #111827; margin: 0; padding: 28px 36px; line-height: 1.55; }
+    .nation { text-align: center; font-weight: bold; font-size: 14px; text-transform: uppercase; }
+    .motto { text-align: center; font-weight: bold; font-size: 14px; text-decoration: underline; margin-bottom: 18px; }
+    .doc-title { text-align: center; font-weight: bold; font-size: 18px; text-transform: uppercase; margin: 12px 0 4px; color: #14532d; }
+    .doc-code { text-align: center; font-size: 12px; color: #475569; margin-bottom: 18px; font-family: monospace; }
+    .section { font-weight: bold; font-size: 14px; margin: 14px 0 6px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
+    table.info { width: 100%; border-collapse: collapse; font-size: 14px; }
+    table.info td { padding: 5px 6px; vertical-align: top; }
+    table.info td.lbl { width: 210px; color: #374151; font-weight: bold; }
+    table.info td.val { color: #0f172a; }
+    .sig-grid { display: flex; justify-content: space-between; gap: 16px; margin-top: 26px; text-align: center; }
+    .sig-col { flex: 1; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 10px 8px; min-height: 145px; }
+    .sig-role { font-weight: bold; font-size: 13px; text-transform: uppercase; margin-bottom: 4px; }
+    .sig-img { max-width: 150px; max-height: 68px; object-fit: contain; display: block; margin: 6px auto; }
+    .sig-empty { height: 64px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-style: italic; font-size: 12px; }
+    .sig-name { font-weight: bold; font-size: 13px; margin-top: 4px; }
+    .sig-time { font-size: 11px; color: #475569; font-family: sans-serif; }
+    .sig-note { font-size: 11.5px; color: #1e293b; font-style: italic; margin-top: 3px; }
+    .verify-foot { margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 14px; font-family: sans-serif; font-size: 11px; color: #475569; }
+  </style>
+</head>
+<body>
+  <div class="nation">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
+  <div class="motto">Độc lập - Tự do - Hạnh phúc</div>
+
+  <div class="doc-title">${escapeHtml(request?.serviceName || service?.name || 'ĐƠN ĐỀ NGHỊ GIẢI QUYẾT THỦ TỤC')}</div>
+  <div class="doc-code">Mã hồ sơ: ${escapeHtml(request?.requestCode || '')} • Đơn vị tiếp nhận: ${escapeHtml(request?.assignedDepartment || service?.department || '')}</div>
+
+  <div class="section">I. Thông tin người làm đơn (Đồng bộ từ hệ thống TUAF)</div>
+  <table class="info">
+    <tr><td class="lbl">Họ và tên:</td><td class="val">${escapeHtml(request?.studentFullName || '')}</td></tr>
+    <tr><td class="lbl">Mã sinh viên:</td><td class="val">${escapeHtml(request?.studentUsername || 'Cựu sinh viên')}</td></tr>
+    <tr><td class="lbl">Lớp / Khoa:</td><td class="val">${escapeHtml(request?.studentClass || '—')}${request?.studentFaculty ? ` • ${escapeHtml(request.studentFaculty)}` : ''}</td></tr>
+    <tr><td class="lbl">Số điện thoại / Email:</td><td class="val">${escapeHtml(request?.studentPhone || '—')} • ${escapeHtml(request?.studentEmail || '—')}</td></tr>
+  </table>
+
+  <div class="section">II. Nội dung đề nghị</div>
+  <table class="info">
+    ${formRowsHtml || '<tr><td colspan="2">Đề nghị giải quyết theo quy định của Nhà trường.</td></tr>'}
+  </table>
+
+  <div class="sig-grid">
+    ${
+      needsFaculty
+        ? `<div class="sig-col">
+            <div class="sig-role">Ban Chủ nhiệm Khoa</div>
+            ${sigImgTag(signatures.faculty || request?.facultySignatureUrl)}
+            <div class="sig-name">${escapeHtml(request?.facultySignedBy || '')}</div>
+            ${request?.facultySignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.facultySignedAt))}</div>` : ''}
+            ${request?.facultyNote ? `<div class="sig-note">"${escapeHtml(request.facultyNote)}"</div>` : ''}
+          </div>`
+        : ''
+    }
+    ${
+      needsGvcn
+        ? `<div class="sig-col">
+            <div class="sig-role">Giáo viên Chủ nhiệm</div>
+            ${sigImgTag(signatures.gvcn || request?.gvcnSignatureUrl)}
+            <div class="sig-name">${escapeHtml(request?.gvcnSignedBy || request?.homeroomNotedBy || '')}</div>
+            ${request?.gvcnSignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.gvcnSignedAt))}</div>` : ''}
+            ${request?.homeroomNote ? `<div class="sig-note">"${escapeHtml(request.homeroomNote)}"</div>` : ''}
+          </div>`
+        : ''
+    }
+    <div class="sig-col">
+      <div class="sig-role">Người làm đơn</div>
+      ${sigImgTag(signatures.student || request?.studentSignatureUrl)}
+      <div class="sig-name">${escapeHtml(request?.studentFullName || '')}</div>
+      ${request?.studentSignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.studentSignedAt))}</div>` : ''}
+    </div>
+  </div>
+
+  <div class="verify-foot">
+    <div>
+      <strong>Xác thực điện tử nội bộ TUAF:</strong> Chữ ký được gắn trực tiếp theo tài khoản định danh đã đăng nhập.<br/>
+      Mã xác thực: <code>${escapeHtml(request?.verifyQrCode || request?.requestCode || '')}</code> • Kiểm tra tại: ${escapeHtml(verifyUrl)}
+    </div>
+    <img src="${escapeHtml(qrImgUrl)}" width="76" height="76" alt="QR" />
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Tạo tệp Đơn điện tử có nhúng chữ ký (.html hiển thị trực tiếp trên WebView/trình duyệt & in PDF chuẩn tiếng Việt).
+ */
+function saveSignedApplicationForm({
+  request,
+  service,
+  signatures = {},
+  baseUrl = 'https://scheduler.tuaf.edu.vn',
+} = {}) {
+  const html = renderSignedApplicationFormHtml({ request, service, signatures, baseUrl });
+  const formsDir = path.resolve(UPLOAD_ROOT, 'forms');
+  if (!fs.existsSync(formsDir)) {
+    fs.mkdirSync(formsDir, { recursive: true });
+  }
+  const safeCode = String(request?.requestCode || 'form').replace(/[^A-Za-z0-9_-]/g, '');
+  const fileName = `form_${safeCode}_${Date.now()}.html`;
+  const targetPath = path.resolve(formsDir, path.basename(fileName));
+  if (!targetPath.startsWith(formsDir + path.sep)) {
+    throw new Error('Đường dẫn lưu đơn điện tử không hợp lệ!');
+  }
+  fs.writeFileSync(targetPath, html, { encoding: 'utf8', mode: 0o644 });
+  return {
+    fileUrl: `/uploads/onegate/forms/${fileName}`,
+    html,
+  };
+}
+
 module.exports = {
   generateSimpleCertificatePdf,
   renderVerificationPageHtml,
+  renderSignedApplicationFormHtml,
+  saveSignedApplicationForm,
 };

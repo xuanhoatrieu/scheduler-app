@@ -9,7 +9,11 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { getCurriculum } from '../services/api';
+import {
+  getCurriculum,
+  getMyGraduationWarning,
+  getMyRetakeClassOpportunities,
+} from '../services/api';
 import { Colors } from '../theme/colors';
 
 const STATUS_CONFIG = {
@@ -42,7 +46,10 @@ const STATUS_CONFIG = {
 export default function CurriculumView({ user }) {
   const [data, setData] = useState([]);
   const [summary, setSummary] = useState(null);
+  const [programInfo, setProgramInfo] = useState(null);
   const [gradReqs, setGradReqs] = useState(null);
+  const [gradWarning, setGradWarning] = useState(null);
+  const [retakeOpps, setRetakeOpps] = useState([]);
   const [byBlock, setByBlock] = useState([]);
   const [bySemester, setBySemester] = useState([]);
   const [viewMode, setViewMode] = useState('semester'); // 'semester' | 'block'
@@ -51,10 +58,17 @@ export default function CurriculumView({ user }) {
   const [expandedGroups, setExpandedGroups] = useState({});
 
   const loadData = async (force = false) => {
-    const res = await getCurriculum(force);
+    const [res, warnRes, retakeRes] = await Promise.all([
+      getCurriculum(force),
+      getMyGraduationWarning(),
+      getMyRetakeClassOpportunities(),
+    ]);
+    if (warnRes?.success) setGradWarning(warnRes.data || null);
+    if (retakeRes?.success) setRetakeOpps(retakeRes.data || []);
     if (res.success) {
       setData(res.data || []);
       setSummary(res.summary || null);
+      setProgramInfo(res.programInfo || null);
       setGradReqs(res.graduationRequirements || null);
       setByBlock(res.byBlock || []);
       setBySemester(res.bySemester || []);
@@ -115,13 +129,37 @@ export default function CurriculumView({ user }) {
       {/* 1. Progress Summary Card */}
       {summary && (
         <View style={styles.progressCard}>
+          {programInfo && (programInfo.majorName || programInfo.className || programInfo.trainingSystemName) && (
+            <View style={styles.programInfoBanner}>
+              <View style={styles.programInfoTopRow}>
+                <Text style={styles.programMajorText} numberOfLines={2}>
+                  {programInfo.majorName || programInfo.specialtyName || 'Chương trình đào tạo'}
+                  {programInfo.majorCode ? ` (${programInfo.majorCode})` : ''}
+                </Text>
+                {programInfo.degreeLabel ? (
+                  <View style={styles.degreeBadge}>
+                    <Text style={styles.degreeBadgeText}>{programInfo.degreeLabel}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.programMetaText}>
+                {[
+                  programInfo.trainingSystemName,
+                  programInfo.cohort,
+                  programInfo.className ? `Lớp ${programInfo.className}` : '',
+                  programInfo.maxSemester ? `HK 1 → HK ${programInfo.maxSemester}` : ''
+                ].filter(Boolean).join(' • ')}
+              </Text>
+            </View>
+          )}
+
           <View style={styles.progressHeader}>
             <View style={{ flex: 1 }}>
               <View style={styles.tagStandardRow}>
                 <Text style={styles.progressTitle}>Tiến độ tốt nghiệp chuẩn</Text>
                 {summary.isStandardCurriculum && (
                   <View style={styles.badgeStandard}>
-                    <Text style={styles.badgeStandardText}>Khung QĐ chuẩn</Text>
+                    <Text style={styles.badgeStandardText}>Khung chuẩn lớp</Text>
                   </View>
                 )}
               </View>
@@ -130,7 +168,9 @@ export default function CurriculumView({ user }) {
                 {summary.totalCredits} tín chỉ tích lũy
               </Text>
               <Text style={styles.progressConditionNote}>
-                * Không tính 3 TC GDTC & GDQP (môn điều kiện bắt buộc)
+                * {summary.degreeLabel ? `Bậc ${summary.degreeLabel}: ` : ''}
+                {summary.creditRuleNote || 'Không tính GDTC & GDQP (môn điều kiện bắt buộc)'}
+                {summary.totalCurriculumCourses ? ` • Tổng ${summary.totalCurriculumCourses} môn trong khung` : ''}
               </Text>
             </View>
             <View style={styles.progressCircle}>
@@ -154,7 +194,7 @@ export default function CurriculumView({ user }) {
             <View style={styles.statItem}>
               <View style={[styles.statDot, { backgroundColor: STATUS_CONFIG.passed.color }]} />
               <Text style={styles.statText}>
-                Đạt: {data.filter((d) => d.status === 'passed' && !d.isCondition).length} môn
+                Đạt: {summary.passedCountedCourses ?? data.filter((d) => d.status === 'passed' && d.countsTowardCredits !== false).length} môn
               </Text>
             </View>
             <View style={styles.statItem}>
@@ -166,6 +206,81 @@ export default function CurriculumView({ user }) {
               <Text style={styles.statText}>Học lại: {summary.failedCount || 0}</Text>
             </View>
           </View>
+        </View>
+      )}
+
+      {/* 1B. Cảnh báo sớm lộ trình tốt nghiệp (khi SV có rủi ro hoặc cần học cải thiện) */}
+      {gradWarning && gradWarning.riskLevel !== 'safe' && (
+        <View
+          style={{
+            marginHorizontal: 16,
+            marginBottom: 12,
+            padding: 14,
+            borderRadius: 16,
+            backgroundColor: gradWarning.riskLevel === 'high_risk' ? '#FEF2F2' : '#FFFBEB',
+            borderWidth: 1,
+            borderColor: gradWarning.riskLevel === 'high_risk' ? '#FECACA' : '#FDE68A',
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <Ionicons
+              name={gradWarning.riskLevel === 'high_risk' ? 'warning' : 'alert-circle'}
+              size={18}
+              color={gradWarning.riskLevel === 'high_risk' ? '#DC2626' : '#D97706'}
+            />
+            <Text
+              style={{
+                fontSize: 13.5,
+                fontWeight: '800',
+                color: gradWarning.riskLevel === 'high_risk' ? '#991B1B' : '#92400E',
+                flex: 1,
+              }}
+            >
+              {gradWarning.riskLevel === 'high_risk'
+                ? 'Cảnh báo sớm nguy cơ chậm tốt nghiệp'
+                : 'Gợi ý lập kế hoạch học cải thiện sớm'}
+            </Text>
+          </View>
+          {(gradWarning.recommendations || []).map((rec, i) => (
+            <Text
+              key={i}
+              style={{
+                fontSize: 12,
+                color: gradWarning.riskLevel === 'high_risk' ? '#7F1D1D' : '#78350F',
+                marginTop: 3,
+                lineHeight: 17,
+              }}
+            >
+              • {rec}
+            </Text>
+          ))}
+        </View>
+      )}
+
+      {/* 1C. Thông báo môn điểm F chuẩn bị có lớp mở trong đợt ĐKHP sắp tới */}
+      {retakeOpps.length > 0 && (
+        <View
+          style={{
+            marginHorizontal: 16,
+            marginBottom: 12,
+            padding: 14,
+            borderRadius: 16,
+            backgroundColor: '#EFF6FF',
+            borderWidth: 1,
+            borderColor: '#BFDBFE',
+          }}
+        >
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+            <Ionicons name="book-outline" size={18} color="#1D4ED8" />
+            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#1E3A8A', flex: 1 }}>
+              {retakeOpps.length} môn điểm F sắp mở lớp đăng ký học lại
+            </Text>
+          </View>
+          {retakeOpps.slice(0, 5).map((item, idx) => (
+            <Text key={idx} style={{ fontSize: 12, color: '#1E40AF', marginTop: 3 }}>
+              • {item.courseName} ({item.courseCode}) — Dự kiến mở {item.openClassCount} lớp (HK{item.semester} {item.schoolYear})
+            </Text>
+          ))}
         </View>
       )}
 
@@ -483,7 +598,33 @@ export default function CurriculumView({ user }) {
                             </Text>
                             {course.isCondition && (
                               <View style={styles.conditionTag}>
-                                <Text style={styles.conditionTagText}>Điều kiện</Text>
+                                <Text style={styles.conditionTagText}>Điều kiện (0 TC)</Text>
+                              </View>
+                            )}
+                            {course.isRenNghe && (
+                              <View
+                                style={[
+                                  styles.conditionTag,
+                                  course.exclusionReason === 'ren_nghe'
+                                    ? { backgroundColor: '#FEF3C7' }
+                                    : { backgroundColor: '#E0F2FE' },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.conditionTagText,
+                                    course.exclusionReason === 'ren_nghe'
+                                      ? { color: '#92400E' }
+                                      : { color: '#0369A1' },
+                                  ]}
+                                >
+                                  {course.exclusionReason === 'ren_nghe' ? 'Rèn nghề (Không tính TC)' : 'Rèn nghề'}
+                                </Text>
+                              </View>
+                            )}
+                            {course.isGraduationCourse && (
+                              <View style={[styles.conditionTag, { backgroundColor: '#EDE9FE' }]}>
+                                <Text style={[styles.conditionTagText, { color: '#6D28D9' }]}>Tốt nghiệp</Text>
                               </View>
                             )}
                             {course.isElective && (
@@ -541,6 +682,43 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     borderWidth: 1,
     borderColor: Colors.borderLight,
+  },
+  programInfoBanner: {
+    backgroundColor: '#F0FDF4',
+    borderWidth: 1,
+    borderColor: '#BBF7D0',
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 12,
+  },
+  programInfoTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  programMajorText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '800',
+    color: '#14532D',
+  },
+  degreeBadge: {
+    backgroundColor: '#166534',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  degreeBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: '#FFFFFF',
+  },
+  programMetaText: {
+    fontSize: 11,
+    color: '#166534',
+    fontWeight: '600',
+    marginTop: 4,
   },
   progressHeader: {
     flexDirection: 'row',

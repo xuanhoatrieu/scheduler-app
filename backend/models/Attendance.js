@@ -44,7 +44,7 @@ const Attendance = sequelize.define('Attendance', {
     comment: 'Gio quy dinh ket thuc (VD: 10:45)'
   },
   status: {
-    type: DataTypes.ENUM('pending', 'on_time', 'late', 'early_leave', 'absent', 'exempt', 'rescheduled', 'substitute'),
+    type: DataTypes.ENUM('pending', 'on_time', 'late', 'early_leave', 'absent', 'exempt', 'rescheduled', 'substitute', 'lms'),
     allowNull: false,
     defaultValue: 'pending'
   },
@@ -96,6 +96,30 @@ const Attendance = sequelize.define('Attendance', {
   schoolYear: {
     type: DataTypes.STRING,
     allowNull: false
+  },
+  alertSentAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    defaultValue: null,
+    comment: 'Thoi diem gui canh bao (Email + Push) gan nhat cho giang vien'
+  },
+  alertLastSignature: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    defaultValue: '',
+    comment: 'Chu ky trang thai loi da gui canh bao de chong gui trung'
+  },
+  alertEmailStatus: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    defaultValue: '',
+    comment: 'sent | skipped | failed | no_school_email'
+  },
+  alertPushStatus: {
+    type: DataTypes.STRING,
+    allowNull: true,
+    defaultValue: '',
+    comment: 'queued | skipped | no_device | failed'
   }
 }, {
   indexes: [
