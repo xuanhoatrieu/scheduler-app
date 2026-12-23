@@ -1898,10 +1898,11 @@ async function isSurveyActive(pool) {
 
 /**
  * Lấy điểm + trạng thái khảo sát cho 1 SV
- * Chỉ trả về điểm của môn đã KS hoặc miễn KS
+ * Chỉ trả về điểm của môn đã KS (trên Cổng Web Trường HOẶC trên App) hoặc miễn KS
  * Môn chưa KS → trả về info nhưng ẩn điểm
+ * @param {Object} [options] - { extraSurveyedMonIds: Set<string>, appCampaignInfo: { id, name, deadline }|null }
  */
-async function getStudentGradesWithSurvey(pool, idSv, hocKy, namHoc) {
+async function getStudentGradesWithSurvey(pool, idSv, hocKy, namHoc, options = {}) {
   // 1. Lấy toàn bộ điểm
   const gradesResult = await safeQuery(pool,
     `WITH BestExam AS (
@@ -1949,11 +1950,17 @@ async function getStudentGradesWithSurvey(pool, idSv, hocKy, namHoc) {
     { username: 'student-grades-survey' }
   );
 
-  // 2. Check đợt KS có active không
+  // 2. Check đợt KS có active không (trên CSDL Trường HOẶC đợt khóa điểm trên App)
   const surveyDot = await isSurveyActive(pool);
+  const appCampaignInfo = options && options.appCampaignInfo ? options.appCampaignInfo : null;
+  const activeSurveyMeta = appCampaignInfo
+    ? { campaignId: appCampaignInfo.id, name: appCampaignInfo.name, deadline: appCampaignInfo.deadline }
+    : surveyDot
+    ? { campaignId: null, name: surveyDot.Ten_dot_danh_gia, deadline: surveyDot.Den_ngay }
+    : null;
   
   // Nếu không có đợt KS active → hiện hết
-  if (!surveyDot) {
+  if (!activeSurveyMeta) {
     return {
       grades: gradesResult.recordset.map(g => ({
         ...g,
@@ -1968,20 +1975,22 @@ async function getStudentGradesWithSurvey(pool, idSv, hocKy, namHoc) {
     };
   }
 
-  // 3. Lấy môn đã KS + môn miễn KS
-  const [surveyedIds, exemptIds] = await Promise.all([
+  // 3. Lấy môn đã KS (Cổng Web Trường + App) + môn miễn KS
+  const [webSurveyedIds, exemptIds] = await Promise.all([
     getStudentSurveyedCourses(pool, idSv, namHoc),
     getExemptCourseIds(pool)
   ]);
+  const appSurveyedIds = options && options.extraSurveyedMonIds instanceof Set ? options.extraSurveyedMonIds : new Set();
 
-  // 4. Filter: môn đã KS hoặc miễn KS → hiện điểm, còn lại → ẩn
+  // 4. Filter: môn đã KS (App hoặc Web) hoặc miễn KS → hiện điểm, còn lại → ẩn
   const grades = gradesResult.recordset.map(g => {
     const idMon = String(g.ID_mon);
-    const surveyed = surveyedIds.has(idMon);
+    const surveyed = webSurveyedIds.has(idMon) || appSurveyedIds.has(idMon);
     const exempt = exemptIds.has(idMon);
     const canView = surveyed || exempt;
 
     return {
+      idMon,
       courseCode: g.courseCode,
       courseName: g.courseName,
       credits: g.credits != null ? Number(g.credits) : 0,
@@ -2003,10 +2012,7 @@ async function getStudentGradesWithSurvey(pool, idSv, hocKy, namHoc) {
   return {
     grades,
     surveyActive: true,
-    surveyInfo: {
-      name: surveyDot.Ten_dot_danh_gia,
-      deadline: surveyDot.Den_ngay
-    },
+    surveyInfo: activeSurveyMeta,
     stats: {
       total: grades.length,
       visible,

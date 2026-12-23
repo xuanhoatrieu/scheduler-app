@@ -15,6 +15,7 @@ import {
 import {
   getFacultyGraduationWarnings,
   getMyOneStopStaffRole,
+  getMyPendingSurveys,
   getTeachingPayment,
 } from '../../services/api';
 import { Colors } from '../../theme/colors';
@@ -35,6 +36,7 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
   });
   const [facultyWarnModal, setFacultyWarnModal] = useState(false);
   const [facultyWarnData, setFacultyWarnData] = useState({ summary: { total: 0, highRisk: 0, attention: 0 }, data: [] });
+  const [pendingSurveyCount, setPendingSurveyCount] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
 
   const openFacultyWarnings = async () => {
@@ -49,12 +51,16 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
 
   const loadWorkload = async () => {
     try {
-      const [res, roleRes] = await Promise.all([
+      const [res, roleRes, surveyRes] = await Promise.all([
         getTeachingPayment(),
         getMyOneStopStaffRole(),
+        getMyPendingSurveys(),
       ]);
       if (res && res.success && res.summary) {
         setSummary(res.summary);
+      }
+      if (surveyRes && surveyRes.success && surveyRes.data) {
+        setPendingSurveyCount(Number(surveyRes.data.totalPendingCount) || 0);
       }
       if (roleRes && roleRes.success) {
         setOneStopRole({
@@ -211,6 +217,26 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
             </View>
             <Text style={styles.gridTitle}>Biểu Mẫu & Quy Chế</Text>
             <Text style={styles.gridDesc}>Văn bản & biểu mẫu chuẩn</Text>
+          </TouchableOpacity>
+
+          {/* 4B. KHẢO SÁT & ĐÁNH GIÁ CHẤT LƯỢNG (GV / CBVC) */}
+          <TouchableOpacity
+            style={styles.gridCard}
+            activeOpacity={0.8}
+            onPress={() => onNavigate('Surveys')}
+          >
+            {pendingSurveyCount > 0 && (
+              <View style={[styles.comingSoonBadge, { backgroundColor: '#dc2626' }]}>
+                <Text style={[styles.comingSoonText, { color: '#fff' }]}>
+                  {pendingSurveyCount} chưa làm
+                </Text>
+              </View>
+            )}
+            <View style={[styles.gridIconWrap, { backgroundColor: '#fef3c7' }]}>
+              <Ionicons name="clipboard" size={24} color="#d97706" />
+            </View>
+            <Text style={styles.gridTitle}>Khảo Sát & ĐBCL</Text>
+            <Text style={styles.gridDesc}>Đánh giá đơn vị phục vụ & ĐBCL</Text>
           </TouchableOpacity>
 
           {/* 5. XỬ LÝ MỘT CỬA SỐ & BCN KHOA KÝ DUYỆT */}

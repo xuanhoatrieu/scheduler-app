@@ -639,7 +639,12 @@ export const getTeachingPayment = async (params = {}) => {
     const response = await api.get('/lecturer/teaching-payment', { params });
     return response.data;
   } catch (error) {
-    return { success: false, message: error.response?.data?.message || 'Không thể tải thanh toán giờ giảng!' };
+    return {
+      success: false,
+      code: error.response?.data?.code || null,
+      blockers: error.response?.data?.blockers || [],
+      message: error.response?.data?.message || 'Không thể tải thanh toán giờ giảng!',
+    };
   }
 };
 
@@ -803,6 +808,8 @@ export const createOneStopRequest = async (payload) => {
   } catch (error) {
     return {
       success: false,
+      code: error.response?.data?.code || null,
+      blockers: error.response?.data?.blockers || [],
       message: error.response?.data?.message || 'Lỗi gửi hồ sơ Một cửa!',
     };
   }
@@ -1217,6 +1224,69 @@ export const getFacultyGraduationWarnings = async () => {
       data: [],
       message: error.response?.data?.message || 'Không thể tải báo cáo toàn Khoa!',
     };
+  }
+};
+
+// ================= KHẢO SÁT & ĐÁNH GIÁ CHẤT LƯỢNG (ĐH / SĐH / GV / CBVC) =================
+
+/** Lấy danh sách đợt & phiếu khảo sát đúng đối tượng, đúng hệ đào tạo */
+export const getMyPendingSurveys = async () => {
+  try {
+    const response = await api.get('/surveys/my-pending');
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return { success: false, data: null, message: error.response?.data?.message || 'Không thể tải khảo sát!' };
+  }
+};
+
+/** Lấy câu hỏi chi tiết của 1 đợt khảo sát */
+export const getSurveyCampaignForm = async (campaignId) => {
+  try {
+    const response = await api.get(`/surveys/campaigns/${campaignId}/form`);
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return { success: false, data: null, message: error.response?.data?.message || 'Không thể tải câu hỏi khảo sát!' };
+  }
+};
+
+/** Nộp phiếu khảo sát ẩn danh 2 lớp -> tự động mở khóa điểm / tiện ích */
+export const submitSurveyForm = async (campaignId, payload) => {
+  try {
+    const response = await api.post(`/surveys/campaigns/${campaignId}/submit`, payload);
+    return {
+      success: true,
+      data: response.data?.data || null,
+      message: response.data?.message || 'Đã gửi phiếu khảo sát thành công!',
+    };
+  } catch (error) {
+    return {
+      success: false,
+      message: error.response?.data?.message || 'Không thể gửi phiếu khảo sát!',
+    };
+  }
+};
+
+/** GVCN: Tiến độ hoàn thành khảo sát của lớp chủ nhiệm (ẩn nội dung trả lời) */
+export const getHomeroomSurveyProgress = async (idLop, campaignId = null) => {
+  try {
+    const response = await api.get(`/surveys/homeroom/${idLop}/progress`, {
+      params: campaignId ? { campaignId } : {},
+    });
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return { success: false, data: null, message: error.response?.data?.message || 'Không thể tải tiến độ khảo sát!' };
+  }
+};
+
+/** Ban Chủ nhiệm Khoa: Tỷ lệ tham gia khảo sát theo Khoa */
+export const getFacultySurveyProgress = async (campaignId = null) => {
+  try {
+    const response = await api.get('/surveys/faculty/progress', {
+      params: campaignId ? { campaignId } : {},
+    });
+    return { success: true, data: response.data?.data || null };
+  } catch (error) {
+    return { success: false, data: null, message: error.response?.data?.message || 'Không thể tải tiến độ khảo sát Khoa!' };
   }
 };
 

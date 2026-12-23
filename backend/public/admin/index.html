@@ -1245,6 +1245,11 @@ label {
           <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="m9 15 2 2 4-4"></path></svg>
           <span>Dịch vụ Một cửa</span>
         </button>
+
+        <button class="nav-item" data-tab="tab-surveys" id="nav-surveys">
+          <svg viewBox="0 0 24 24" width="20" height="20" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"></path><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+          <span>Khảo sát &amp; ĐBCL</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -2540,6 +2545,166 @@ label {
           </div>
         </div>
       </section>
+
+      <!-- TAB: KHẢO SÁT & ĐẢM BẢO CHẤT LƯỢNG -->
+      <section id="tab-surveys" class="tab-pane">
+        <div class="glass-card" style="padding: 20px; margin-bottom: 18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+            <div>
+              <h3 style="margin:0;">1. Ngân hàng Bộ câu hỏi Khảo sát (QLDG CSDL Trường + Import File)</h3>
+              <p style="margin:4px 0 0;font-size:12px;color:#64748b;">Đồng bộ trực tiếp 9 loại phiếu chuẩn từ CSDL trường hoặc import bộ câu hỏi mới (CSV/JSON) cho Đại học, Sau đại học, Giảng viên &amp; CBVC.</p>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="btn-srv-sync-qldg" class="btn btn-primary">🔄 Đồng bộ QLDG từ CSDL Trường</button>
+              <button type="button" id="btn-srv-send-reminders" class="btn btn-secondary">⏰ Gửi Push nhắc hạn</button>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;background:#f8fafc;padding:14px;border-radius:10px;margin-bottom:14px;">
+            <input type="text" id="srv-imp-code" class="form-control" placeholder="Mã bộ câu hỏi (VD: KS_SDH_HP_2026)">
+            <input type="text" id="srv-imp-title" class="form-control" placeholder="Tên bộ câu hỏi mới *">
+            <select id="srv-imp-audience" class="form-control">
+              <option value="student">Đối tượng: Sinh viên Đại học</option>
+              <option value="postgraduate">Đối tượng: Học viên Sau đại học (SĐH)</option>
+              <option value="lecturer">Đối tượng: Giảng viên</option>
+              <option value="staff">Đối tượng: Cán bộ QL / CV / NV</option>
+            </select>
+            <select id="srv-imp-edu" class="form-control">
+              <option value="undergraduate">Hệ: Đại học</option>
+              <option value="postgraduate">Hệ: Sau đại học (ThS/TS)</option>
+              <option value="all">Hệ: Tất cả</option>
+            </select>
+            <select id="srv-imp-scope" class="form-control">
+              <option value="course_evaluation">Phạm vi: Đánh giá Học phần</option>
+              <option value="support_unit">Phạm vi: Đánh giá Đơn vị phục vụ</option>
+              <option value="graduation">Phạm vi: SV trước Tốt nghiệp</option>
+              <option value="general">Phạm vi: Khảo sát chung ĐBCL</option>
+            </select>
+            <input type="file" id="srv-imp-file" accept=".csv,.json,.txt" class="form-control">
+            <textarea id="srv-imp-content" class="form-control" rows="3" style="grid-column:1 / -1;" placeholder="Dán nội dung CSV (sectionTitle,questionCode,questionText,questionType,options,isRequired,isScored) hoặc JSON mảng câu hỏi..."></textarea>
+            <div style="grid-column:1 / -1;text-align:right;">
+              <button type="button" id="btn-srv-import-tpl" class="btn btn-primary">📥 Import Bộ câu hỏi</button>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Mã mẫu</th>
+                  <th>Tên bộ câu hỏi</th>
+                  <th>Nguồn</th>
+                  <th>Đối tượng</th>
+                  <th>Hệ đào tạo</th>
+                  <th>Số câu</th>
+                </tr>
+              </thead>
+              <tbody id="srv-templates-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="glass-card" style="padding: 20px; margin-bottom: 18px;">
+          <h3 style="margin:0 0 12px;">2. Mở &amp; Quản lý Đợt Khảo sát (Lọc đúng Hệ đào tạo + Cấu hình Chế tài)</h3>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;background:#f8fafc;padding:14px;border-radius:10px;margin-bottom:14px;">
+            <input type="text" id="srv-camp-title" class="form-control" placeholder="Tên đợt khảo sát (VD: Đánh giá học phần HK1 2026-2027) *">
+            <select id="srv-camp-template" class="form-control"></select>
+            <select id="srv-camp-audience" class="form-control">
+              <option value="student">Sinh viên Đại học</option>
+              <option value="postgraduate">Học viên Sau đại học (SĐH)</option>
+              <option value="lecturer">Giảng viên</option>
+              <option value="staff">Cán bộ quản lý / CV / NV</option>
+            </select>
+            <select id="srv-camp-edu" class="form-control">
+              <option value="undergraduate">Chỉ Hệ Đại học</option>
+              <option value="postgraduate">Chỉ Hệ Sau đại học (SĐH)</option>
+              <option value="all">Mọi hệ</option>
+            </select>
+            <select id="srv-camp-scope" class="form-control">
+              <option value="course_evaluation">Theo từng Học phần SV học</option>
+              <option value="support_unit">Theo Đơn vị / Phòng phục vụ</option>
+              <option value="graduation">Sinh viên trước Tốt nghiệp</option>
+              <option value="general">Phiếu khảo sát chung</option>
+            </select>
+            <select id="srv-camp-enforcement" class="form-control">
+              <option value="lock_course_grade">Chế tài: Khóa xem điểm học phần (SV)</option>
+              <option value="lock_onestop">Chế tài: Chặn gửi Một cửa (SV)</option>
+              <option value="lock_teaching_payment">Chế tài mềm: Khóa tạm Thanh toán giờ giảng (GV)</option>
+              <option value="soft_nudge">Chế tài: Nhắc mềm (Push + Banner)</option>
+              <option value="none">Không áp dụng chế tài</option>
+            </select>
+            <input type="number" id="srv-camp-semester" class="form-control" placeholder="Học kỳ (1, 2)">
+            <input type="text" id="srv-camp-year" class="form-control" placeholder="Năm học (VD: 2026-2027)">
+            <input type="date" id="srv-camp-start" class="form-control">
+            <input type="date" id="srv-camp-end" class="form-control">
+            <div style="grid-column:1 / -1;">
+              <div style="font-size:12px;font-weight:700;margin-bottom:6px;">Lọc chi tiết Hệ đào tạo (dmHe — bỏ trống nếu áp dụng theo nhóm ĐH/SĐH ở trên):</div>
+              <div id="srv-camp-he-wrap" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+            </div>
+            <div style="grid-column:1 / -1;text-align:right;">
+              <button type="button" id="btn-srv-create-campaign" class="btn btn-primary">🚀 Tạo &amp; Mở Đợt Khảo sát</button>
+            </div>
+          </div>
+
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Tên đợt khảo sát</th>
+                  <th>Đối tượng / Hệ ĐT</th>
+                  <th>Chế tài áp dụng</th>
+                  <th>Học kỳ</th>
+                  <th>Thời gian</th>
+                  <th>Trạng thái</th>
+                  <th>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="srv-campaigns-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="srv-analytics-panel" class="glass-card" style="padding:20px;display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+            <h3 id="srv-analytics-title" style="margin:0;">📊 Báo cáo Thống kê Ẩn danh</h3>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer;">
+              <input type="checkbox" id="srv-exclude-flagged" checked>
+              Lọc bỏ phiếu nghi vấn tích bừa / quá nhanh
+            </label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px;">
+            <div style="background:#f8fafc;padding:12px;border-radius:10px;text-align:center;">
+              <div id="srv-stat-raw" style="font-size:22px;font-weight:800;">0</div>
+              <div style="font-size:12px;color:#64748b;">Tổng phiếu thu</div>
+            </div>
+            <div style="background:#fef2f2;padding:12px;border-radius:10px;text-align:center;">
+              <div id="srv-stat-flagged" style="font-size:22px;font-weight:800;color:#b91c1c;">0</div>
+              <div style="font-size:12px;color:#64748b;">Phiếu nghi vấn đối phó</div>
+            </div>
+            <div style="background:#f0fdf4;padding:12px;border-radius:10px;text-align:center;">
+              <div id="srv-stat-analyzed" style="font-size:22px;font-weight:800;color:#15803d;">0</div>
+              <div style="font-size:12px;color:#64748b;">Phiếu tính thống kê</div>
+            </div>
+            <div style="background:#eff6ff;padding:12px;border-radius:10px;text-align:center;">
+              <div id="srv-stat-avg" style="font-size:22px;font-weight:800;color:#1d4ed8;">—</div>
+              <div style="font-size:12px;color:#64748b;">Điểm TB (thang 5)</div>
+            </div>
+          </div>
+          <div style="overflow-x:auto;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Đối tượng đánh giá (Học phần / Đơn vị)</th>
+                  <th>Số phiếu</th>
+                  <th>Điểm TB</th>
+                  <th>Góp ý mở (ẩn danh &gt;= ngưỡng)</th>
+                </tr>
+              </thead>
+              <tbody id="srv-analytics-targets-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 
@@ -3077,6 +3242,10 @@ function initTabs() {
     'tab-onestop': {
       title: '📋 Phân Hệ Hành Chính Một Cửa Số (One-Stop Service)',
       desc: 'Quản lý danh mục thủ tục động, xử lý hồ sơ sinh viên & cựu sinh viên, đối soát VietQR và giám sát kỷ luật SLA.'
+    },
+    'tab-surveys': {
+      title: '📝 Hệ Thống Khảo Sát & Đảm Bảo Chất Lượng (ĐH / SĐH / GV / CBVC)',
+      desc: 'Đồng bộ bộ câu hỏi QLDG từ CSDL trường hoặc Import file, cấu hình chế tài đúng hệ đào tạo và xuất báo cáo kiểm định ẩn danh.'
     }
   };
 
@@ -5314,5 +5483,6 @@ window.initDocumentsTab = initDocumentsTab;
 </script>
 <script src="/admin/js/announcements.js"></script>
 <script src="/admin/js/onestop.js"></script>
+<script src="/admin/js/surveys.js"></script>
 </body>
 </html>

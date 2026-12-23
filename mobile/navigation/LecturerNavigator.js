@@ -14,6 +14,7 @@ import TeachingPaymentScreen from '../screens/lecturer/TeachingPaymentScreen';
 import InspectorFeedbackScreen from '../screens/lecturer/InspectorFeedbackScreen';
 import AcademicDocumentsScreen from '../screens/lecturer/AcademicDocumentsScreen';
 import StaffOneStopScreen from '../screens/lecturer/StaffOneStopScreen';
+import SurveyScreen from '../screens/SurveyScreen';
 import { Colors } from '../theme/colors';
 import { flushPendingNavigation, navigationRef } from './navigationRef';
 
@@ -34,7 +35,15 @@ function UtilitiesTab({ user }) {
     return <ClassListScreen user={user} onBack={() => setCurrentScreen('hub')} />;
   }
   if (currentScreen === 'TeachingPayment') {
-    return <TeachingPaymentScreen onBack={() => setCurrentScreen('hub')} />;
+    return (
+      <TeachingPaymentScreen
+        onBack={() => setCurrentScreen('hub')}
+        onOpenSurvey={() => setCurrentScreen('Surveys')}
+      />
+    );
+  }
+  if (currentScreen === 'Surveys') {
+    return <SurveyScreen user={user} onBack={() => setCurrentScreen('hub')} />;
   }
   if (currentScreen === 'InspectorFeedback') {
     return <InspectorFeedbackScreen onBack={() => setCurrentScreen('hub')} />;

@@ -26,6 +26,7 @@ const documentRoutes = require('./routes/documentRoutes');
 const deviceRoutes = require('./routes/devices');
 const announcementRoutes = require('./routes/announcements');
 const { oneStopRouter } = require('./routes/oneStopRoutes');
+const { surveyRouter } = require('./routes/surveyRoutes');
 const { adminLocalGuard } = require('./middleware/adminAuth');
 
 const app = express();
@@ -165,6 +166,7 @@ app.use('/api/documents', documentRoutes);
 app.use('/api/devices', deviceRoutes);
 app.use('/api/announcements', announcementRoutes);
 app.use('/api/services', oneStopRouter);
+app.use('/api/surveys', surveyRouter);
 
 // Health Check Route for Docker & Caddy
 app.get('/health', (req, res) => {

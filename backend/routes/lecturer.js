@@ -1018,6 +1018,18 @@ router.get('/teaching-payment', authMiddleware, async (req, res) => {
     let { schoolYear, semester } = req.query;
 
     const pool = await getPool();
+
+    // Chế tài mềm khảo sát Giảng viên/CBVC (nếu Admin bật lock_teaching_payment)
+    const { checkUserEnforcementGate } = require('../services/surveyService');
+    const gate = await checkUserEnforcementGate(req.user, 'lock_teaching_payment', pool);
+    if (gate.blocked) {
+      return res.status(428).json({
+        success: false,
+        code: 'SURVEY_REQUIRED',
+        message: gate.message,
+        blockers: gate.blockers
+      });
+    }
     const idCb = await resolveLecturerIdCb(pool, req.user);
     if (!idCb) {
       return res.status(404).json({ success: false, message: 'Không tìm thấy hồ sơ cán bộ giảng viên trong CSDL đào tạo!' });

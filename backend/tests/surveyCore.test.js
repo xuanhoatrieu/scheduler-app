@@ -1,0 +1,157 @@
+process.env.DB_URI = process.env.DB_URI || 'postgres://test:test@localhost:5432/test_db';
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  classifyEducationLevel,
+  mapQldgLoaiToMetadata,
+  isUserEligibleForCampaign,
+  evaluateResponseQuality,
+  buildAnonymousResponsePayload,
+  parseImportedTemplatePayload
+} = require('../utils/surveyRules');
+
+test('surveyRules: phân loại chính xác Đại học vs Sau đại học (Thạc sĩ / Tiến sĩ / CTTT SĐH)', () => {
+  assert.equal(classifyEducationLevel({ ID_he: 4, Ma_he: 'DHCQ', Ten_he: 'Đại học chính quy', isDoi_tuong_SDH: false }), 'undergraduate');
+  assert.equal(classifyEducationLevel({ ID_he: 6, Ma_he: 'DTTX', Ten_he: 'Đào tạo từ xa' }), 'undergraduate');
+  assert.equal(classifyEducationLevel({ ID_he: 8, Ma_he: 'CTTTĐH', Ten_he: 'CTTT (ĐH)' }), 'undergraduate');
+  assert.equal(classifyEducationLevel({ ID_he: 3, Ma_he: 'THACSI', Ten_he: 'Thạc sĩ', isDoi_tuong_SDH: true }), 'postgraduate');
+  assert.equal(classifyEducationLevel({ ID_he: 5, Ma_he: 'TIENSI', Ten_he: 'Tiến sĩ', NghienCuuSinh: true }), 'postgraduate');
+  assert.equal(classifyEducationLevel({ ID_he: 11, Ma_he: 'CTTTSĐH', Ten_he: 'CTTT (SĐH)' }), 'postgraduate');
+});
+
+test('surveyRules: ánh xạ chính xác các loại phiếu QLDG của trường (ĐH vs SĐH vs GV vs CBVC)', () => {
+  const m14 = mapQldgLoaiToMetadata({ ID: 14, Loai_danh_gia: 'Khảo sát học phần', Sinh_vien: true, IsKhaoSatMonHoc: true });
+  assert.equal(m14.audienceType, 'student');
+  assert.equal(m14.educationLevelScope, 'undergraduate');
+  assert.equal(m14.scopeType, 'course_evaluation');
+
+  const m21 = mapQldgLoaiToMetadata({ ID: 21, Loai_danh_gia: 'PHIẾU KHẢO SÁT HỌC VIÊN CAO HỌC', Sinh_vien: true });
+  assert.equal(m21.audienceType, 'postgraduate');
+  assert.equal(m21.educationLevelScope, 'postgraduate');
+  assert.deepEqual(m21.allowedHeIds, [3, 5, 11]);
+
+  const m13 = mapQldgLoaiToMetadata({ ID: 13, Loai_danh_gia: 'PHIẾU KHẢO SÁT GIẢNG VIÊN', Giang_vien: true, Can_bo: true });
+  assert.equal(m13.audienceType, 'lecturer');
+
+  const m12 = mapQldgLoaiToMetadata({ ID: 12, Loai_danh_gia: 'PHIẾU KHẢO SÁT CÁN BỘ QUẢN LÝ - CHUYÊN VIÊN', Giang_vien: false, Can_bo: true });
+  assert.equal(m12.audienceType, 'staff');
+});
+
+test('surveyRules: lọc chặt ĐÚNG ĐỐI TƯỢNG & ĐÚNG HỆ ĐÀO TẠO (SV ĐH không thấy phiếu SĐH và ngược lại)', () => {
+  const now = new Date('2026-12-23T10:00:00Z');
+  const campDH = {
+    status: 'active',
+    audienceType: 'student',
+    educationLevelScope: 'undergraduate',
+    startAt: '2026-12-01T00:00:00Z',
+    endAt: '2027-01-30T00:00:00Z'
+  };
+  const campSDH = {
+    status: 'active',
+    audienceType: 'postgraduate',
+    educationLevelScope: 'postgraduate',
+    allowedHeIds: [3, 5, 11],
+    startAt: '2026-12-01T00:00:00Z',
+    endAt: '2027-01-30T00:00:00Z'
+  };
+  const campGV = {
+    status: 'active',
+    audienceType: 'lecturer',
+    educationLevelScope: 'all',
+    startAt: '2026-12-01T00:00:00Z',
+    endAt: '2027-01-30T00:00:00Z'
+  };
+  const campCBVC = {
+    status: 'active',
+    audienceType: 'staff',
+    educationLevelScope: 'all',
+    startAt: '2026-12-01T00:00:00Z',
+    endAt: '2027-01-30T00:00:00Z'
+  };
+
+  const svDH = { role: 'student', heId: 4, educationLevel: 'undergraduate', cohort: 56 };
+  const hvSDH = { role: 'student', heId: 3, educationLevel: 'postgraduate', cohort: 32 };
+  const gv = { role: 'lecturer', isGiangVien: true };
+  const cb = { role: 'lecturer', isGiangVien: false };
+
+  // SV Đại học chỉ thấy phiếu ĐH
+  assert.equal(isUserEligibleForCampaign(svDH, campDH, now), true);
+  assert.equal(isUserEligibleForCampaign(svDH, campSDH, now), false);
+  assert.equal(isUserEligibleForCampaign(svDH, campGV, now), false);
+
+  // Học viên SĐH chỉ thấy phiếu SĐH
+  assert.equal(isUserEligibleForCampaign(hvSDH, campSDH, now), true);
+  assert.equal(isUserEligibleForCampaign(hvSDH, campDH, now), false);
+
+  // Giảng viên vs Cán bộ phục vụ/Chuyên viên tách biệt
+  assert.equal(isUserEligibleForCampaign(gv, campGV, now), true);
+  assert.equal(isUserEligibleForCampaign(gv, campCBVC, now), false);
+  assert.equal(isUserEligibleForCampaign(cb, campCBVC, now), true);
+  assert.equal(isUserEligibleForCampaign(cb, campGV, now), false);
+});
+
+test('surveyRules: ẩn danh 2 lớp & phát hiện phiếu tích bừa (straightline / quá nhanh)', () => {
+  const questions = Array.from({ length: 10 }, (_, i) => ({
+    id: `q-${i + 1}`,
+    questionCode: `C${i + 1}`,
+    questionType: 'likert_5',
+    isRequired: true,
+    isScored: true
+  }));
+
+  const answersFast = questions.map((q) => ({ questionId: q.id, value: '5', score: 5 }));
+  const fastEval = evaluateResponseQuality({ answers: answersFast, questions, durationSeconds: 4 });
+  assert.equal(fastEval.qualityFlag, 'suspect_fast');
+  assert.equal(fastEval.avgScore, 5);
+
+  const straightEval = evaluateResponseQuality({ answers: answersFast, questions, durationSeconds: 15 });
+  assert.equal(straightEval.qualityFlag, 'suspect_straightline');
+
+  const validAnswers = questions.map((q, idx) => ({ questionId: q.id, value: String(idx % 2 === 0 ? 4 : 5), score: idx % 2 === 0 ? 4 : 5 }));
+  const validEval = evaluateResponseQuality({ answers: validAnswers, questions, durationSeconds: 45 });
+  assert.equal(validEval.qualityFlag, 'valid');
+  assert.equal(validEval.avgScore, 4.5);
+
+  // Payload ghi SurveyResponses TUYỆT ĐỐI không chứa userId/username/studentCode
+  const anon = buildAnonymousResponsePayload({
+    campaignId: 'c-1',
+    templateId: 't-1',
+    targetKey: 'mon_123',
+    targetType: 'course_section',
+    targetName: 'Kinh tế vi mô',
+    respondentGroup: 'undergraduate',
+    answersJson: validEval.normalizedAnswers,
+    avgScore: validEval.avgScore,
+    durationSeconds: 45,
+    qualityFlag: validEval.qualityFlag
+  });
+  assert.equal('userId' in anon, false);
+  assert.equal('username' in anon, false);
+  assert.equal('studentCode' in anon, false);
+});
+
+test('surveyRules: parse import bộ câu hỏi từ CSV và JSON chuẩn xác', () => {
+  const csv = [
+    'sectionTitle,questionCode,questionText,questionType,options,isRequired,isScored',
+    'I. Giảng dạy,I.1,"Giảng viên chuẩn bị bài giảng tốt, đúng đề cương",likert_5,,true,true',
+    'II. Góp ý,II.1,Ý kiến đóng góp thêm cho học phần,text,,false,false'
+  ].join('\n');
+
+  const parsed = parseImportedTemplatePayload({
+    code: 'KH_SDH_HP_2026',
+    title: 'Phiếu đánh giá học phần Sau đại học (Import)',
+    audienceType: 'postgraduate',
+    scopeType: 'course_evaluation',
+    csvText: csv
+  });
+
+  assert.equal(parsed.code, 'KH_SDH_HP_2026');
+  assert.equal(parsed.educationLevelScope, 'postgraduate');
+  assert.equal(parsed.questions.length, 2);
+  assert.equal(parsed.questions[0].questionText, 'Giảng viên chuẩn bị bài giảng tốt, đúng đề cương');
+  assert.equal(parsed.questions[0].optionsJson.length, 5);
+  assert.equal(parsed.questions[1].questionType, 'text');
+  assert.equal(parsed.questions[1].isRequired, false);
+});

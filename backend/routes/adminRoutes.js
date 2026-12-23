@@ -63,4 +63,8 @@ router.use('/announcements', require('./adminAnnouncements'));
 const { oneStopAdminRouter } = require('./oneStopRoutes');
 router.use('/services', oneStopAdminRouter);
 
+// 9. Quản trị Phân hệ Khảo sát & Đánh giá Chất lượng (QLDG Sync, Import, Đợt, Báo cáo Excel)
+const { surveyAdminRouter } = require('./surveyRoutes');
+router.use('/surveys', surveyAdminRouter);
+
 module.exports = router;

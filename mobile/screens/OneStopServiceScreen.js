@@ -26,6 +26,7 @@ import {
   uploadOneStopReceipt,
 } from '../services/api';
 import SignaturePadModal from '../components/SignaturePadModal';
+import SurveyScreen from './SurveyScreen';
 import { Colors } from '../theme/colors';
 
 const STATUS_META = {
@@ -66,6 +67,7 @@ export default function OneStopServiceScreen({ user, route }) {
   const [myRequests, setMyRequests] = useState([]);
   const [mySignature, setMySignature] = useState(null);
   const [signatureModalVisible, setSignatureModalVisible] = useState(false);
+  const [surveyGateModalVisible, setSurveyGateModalVisible] = useState(false);
   const [deferredOpps, setDeferredOpps] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -206,6 +208,23 @@ export default function OneStopServiceScreen({ user, route }) {
 
       const res = await createOneStopRequest(payload);
       if (!res.success) {
+        if (res.code === 'SURVEY_REQUIRED') {
+          Alert.alert(
+            'Yêu cầu hoàn thành khảo sát',
+            res.message || 'Vui lòng hoàn thành đợt khảo sát bắt buộc trước khi gửi hồ sơ Một cửa.',
+            [
+              { text: 'Để sau', style: 'cancel' },
+              {
+                text: 'Làm khảo sát ngay',
+                onPress: () => {
+                  setSelectedService(null);
+                  setSurveyGateModalVisible(true);
+                },
+              },
+            ]
+          );
+          return;
+        }
         Alert.alert('Chưa thể nộp hồ sơ', res.message);
         return;
       }
@@ -805,6 +824,18 @@ export default function OneStopServiceScreen({ user, route }) {
         onClose={() => setSignatureModalVisible(false)}
         onSaved={(sig) => setMySignature(sig)}
       />
+
+      <Modal
+        visible={surveyGateModalVisible}
+        animationType="slide"
+        onRequestClose={() => setSurveyGateModalVisible(false)}
+      >
+        <SurveyScreen
+          user={user}
+          onBack={() => setSurveyGateModalVisible(false)}
+          onSurveyCompleted={() => setSurveyGateModalVisible(false)}
+        />
+      </Modal>
 
       {/* MODAL 2: CHI TIẾT HỒ SƠ, VIETQR, TẢI PDF & ĐÁNH GIÁ SAO */}
       <Modal

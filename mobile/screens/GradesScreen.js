@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -10,9 +11,10 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { getGradesAll } from '../services/api';
+import { getGradesAll, getMyPendingSurveys } from '../services/api';
 import { Colors, getGradeColor } from '../theme/colors';
 import CurriculumView from '../components/CurriculumView';
+import SurveyScreen from './SurveyScreen';
 
 function isCourseGradeCOrHigher(c) {
   if (!c) return false;
@@ -241,6 +243,17 @@ export default function GradesScreen({ user }) {
   const [activeTab, setActiveTab] = useState('grades'); // 'grades' | 'curriculum'
   const [selectedYearFilter, setSelectedYearFilter] = useState('ALL');
   const [selectedSemFilter, setSelectedSemFilter] = useState('ALL');
+  const [pendingSurveys, setPendingSurveys] = useState(null);
+  const [surveyModalVisible, setSurveyModalVisible] = useState(false);
+
+  const loadPendingSurveys = useCallback(async () => {
+    const res = await getMyPendingSurveys();
+    if (res.success) setPendingSurveys(res.data);
+  }, []);
+
+  useEffect(() => {
+    loadPendingSurveys();
+  }, [loadPendingSurveys]);
 
   const loadData = async (force = false) => {
     const res = await getGradesAll(force);
@@ -669,6 +682,37 @@ export default function GradesScreen({ user }) {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[Colors.primary]} />
         }
       >
+        {/* Banner Khảo sát học phần đang mở (khóa/mở điểm tức thì) */}
+        {(pendingSurveys?.totalPendingCount || 0) > 0 && (
+          <TouchableOpacity
+            style={{
+              marginHorizontal: 16,
+              marginTop: 12,
+              backgroundColor: '#fef2f2',
+              borderColor: '#fca5a5',
+              borderWidth: 1.5,
+              borderRadius: 14,
+              padding: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+            }}
+            activeOpacity={0.85}
+            onPress={() => setSurveyModalVisible(true)}
+          >
+            <Ionicons name="clipboard" size={24} color="#dc2626" />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#991b1b' }}>
+                Bạn còn {pendingSurveys.totalPendingCount} phiếu khảo sát chưa hoàn thành
+              </Text>
+              <Text style={{ fontSize: 11, color: '#7f1d1d', marginTop: 2 }}>
+                Hoàn thành khảo sát ẩn danh (~45s) để mở khóa xem điểm học phần ngay lập tức.
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#dc2626" />
+          </TouchableOpacity>
+        )}
+
         {/* GPA Summary Card */}
         <GPACard
           gpa={summary?.cumulativeGPA}
@@ -888,6 +932,20 @@ export default function GradesScreen({ user }) {
         })()}
       </ScrollView>
       )}
+      <Modal
+        visible={surveyModalVisible}
+        animationType="slide"
+        onRequestClose={() => setSurveyModalVisible(false)}
+      >
+        <SurveyScreen
+          user={user}
+          onBack={() => setSurveyModalVisible(false)}
+          onSurveyCompleted={() => {
+            loadPendingSurveys();
+            onRefresh();
+          }}
+        />
+      </Modal>
     </SafeAreaView>
   );
 }

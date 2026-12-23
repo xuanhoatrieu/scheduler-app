@@ -558,6 +558,21 @@ router.get('/verify/:code', async (req, res) => {
  */
 router.post('/requests', optionalAuth, async (req, res) => {
   try {
+    // Chế tài khảo sát (nếu có đợt khảo sát SV đang bật lock_onestop)
+    if (req.user && req.user.role === 'student') {
+      const { checkUserEnforcementGate } = require('../services/surveyService');
+      const poolForSurvey = await getPool().catch(() => null);
+      const gate = await checkUserEnforcementGate(req.user, 'lock_onestop', poolForSurvey);
+      if (gate.blocked) {
+        return res.status(428).json({
+          success: false,
+          code: 'SURVEY_REQUIRED',
+          message: gate.message,
+          blockers: gate.blockers
+        });
+      }
+    }
+
     const {
       serviceId,
       serviceCode,

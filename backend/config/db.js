@@ -47,6 +47,12 @@ const connectDB = async () => {
     require('../models/UserSignature');
     require('../models/FacultyLeader');
     require('../models/GraduationWarning');
+    require('../models/SurveyTemplate');
+    require('../models/SurveyQuestion');
+    require('../models/SurveyCampaign');
+    require('../models/SurveyTarget');
+    require('../models/SurveyParticipation');
+    require('../models/SurveyResponse');
 
     await sequelize.authenticate();
     console.log('📡 PostgreSQL Connected successfully via Sequelize ORM!');

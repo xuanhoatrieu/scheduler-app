@@ -316,16 +316,38 @@ router.get('/grades', authMiddleware, async (req, res) => {
       await handleForceSync(req.user, req);
     }
 
-    // Nếu dùng database mode + có tuafStudentId → query trực tiếp với survey
+    // Nếu dùng database mode + có tuafStudentId → query trực tiếp với survey (hợp nhất App + Cổng Trường)
     if (dataSource === 'database' && req.user.tuafStudentId) {
       try {
         const namvietConnector = require('../services/namvietConnector');
         const tuafQueries = require('../services/tuafQueries');
+        const { getAppSurveyedMonIdsForUser, getPendingSurveysForUser } = require('../services/surveyService');
         const pool = await namvietConnector.getPool();
-        
+
+        const [appSurveyedMonIds, pendingInfo] = await Promise.all([
+          getAppSurveyedMonIdsForUser(req.user.id, formattedSchoolYear).catch(() => new Set()),
+          getPendingSurveysForUser(req.user, pool).catch(() => null)
+        ]);
+
+        const activeLockCamp = (pendingInfo?.campaigns || []).find(
+          (c) =>
+            c.enforcementMode === 'lock_course_grade' &&
+            c.scopeType === 'course_evaluation' &&
+            (!c.semester || Number(c.semester) === parseInt(semester, 10)) &&
+            (!c.schoolYear || String(c.schoolYear) === String(formattedSchoolYear))
+        );
+
         const result = await tuafQueries.getStudentGradesWithSurvey(
-          pool, req.user.tuafStudentId,
-          parseInt(semester), formattedSchoolYear
+          pool,
+          req.user.tuafStudentId,
+          parseInt(semester, 10),
+          formattedSchoolYear,
+          {
+            extraSurveyedMonIds: appSurveyedMonIds,
+            appCampaignInfo: activeLockCamp
+              ? { id: activeLockCamp.id, name: activeLockCamp.title, deadline: activeLockCamp.endAt }
+              : null
+          }
         );
 
         return res.json({

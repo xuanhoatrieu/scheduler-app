@@ -15,17 +15,19 @@ import { Colors } from '../../theme/colors';
 
 const DEFAULT_YEARS = ['2025-2026', '2024-2025', '2023-2024', '2022-2023'];
 
-export default function TeachingPaymentScreen({ navigation, onBack }) {
+export default function TeachingPaymentScreen({ navigation, onBack, onOpenSurvey }) {
   const [availableYears, setAvailableYears] = useState(DEFAULT_YEARS);
   const [selectedYear, setSelectedYear] = useState('2025-2026');
   const [activeTab, setActiveTab] = useState('settlement'); // 'settlement' | 'teaching' | 'otherTasks'
   const [paymentData, setPaymentData] = useState(null);
+  const [surveyLockInfo, setSurveyLockInfo] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
   const loadData = useCallback(async (year) => {
     if (!year) return;
     setLoading(true);
+    setSurveyLockInfo(null);
     try {
       const res = await getTeachingPayment({ schoolYear: year });
       if (res && res.success) {
@@ -33,6 +35,9 @@ export default function TeachingPaymentScreen({ navigation, onBack }) {
         if (res.availableYears && res.availableYears.length > 0) {
           setAvailableYears(res.availableYears);
         }
+      } else if (res && res.code === 'SURVEY_REQUIRED') {
+        setPaymentData(null);
+        setSurveyLockInfo({ message: res.message, blockers: res.blockers || [] });
       } else {
         setPaymentData(null);
       }
@@ -194,6 +199,30 @@ export default function TeachingPaymentScreen({ navigation, onBack }) {
           <View style={styles.loadingBox}>
             <ActivityIndicator size="large" color={Colors.primary} />
             <Text style={styles.loadingText}>Đang tải quyết toán năm học {selectedYear}...</Text>
+          </View>
+        ) : surveyLockInfo ? (
+          <View style={[styles.emptyCard, { borderColor: '#c4b5fd', borderWidth: 1.5, backgroundColor: '#f5f3ff' }]}>
+            <Ionicons name="clipboard-outline" size={52} color="#6d28d9" />
+            <Text style={[styles.emptyTitle, { color: '#5b21b6' }]}>Hoàn thành khảo sát để xem giờ giảng</Text>
+            <Text style={styles.emptySubtitle}>
+              {surveyLockInfo.message || 'Vui lòng hoàn thành phiếu khảo sát chất lượng (~2 phút). Nội dung đánh giá được bảo mật ẩn danh tuyệt đối và mục này sẽ mở lại ngay lập tức.'}
+            </Text>
+            {onOpenSurvey ? (
+              <TouchableOpacity
+                style={{
+                  marginTop: 14,
+                  backgroundColor: '#6d28d9',
+                  paddingHorizontal: 18,
+                  paddingVertical: 11,
+                  borderRadius: 10,
+                }}
+                onPress={onOpenSurvey}
+              >
+                <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
+                  Làm khảo sát ngay (~2 phút)
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         ) : !paymentData ? (
           <View style={styles.emptyCard}>

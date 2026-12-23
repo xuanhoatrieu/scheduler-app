@@ -11,6 +11,7 @@ const {
 } = require('../services/oneStopNotificationService');
 const { scanAndNotifyDeferredExams } = require('../services/deferredExamService');
 const { scanAndNotifyRetakeClasses } = require('../services/retakeClassAlertService');
+const { sendSurveyDeadlineReminders } = require('../services/surveyAnalyticsService');
 
 const ACTIVE_REQUEST_STATUSES = [
   'submitted',
@@ -152,6 +153,25 @@ function initOneStopCronJobs() {
         }
       } catch (err) {
         console.error('❌ [RetakeClass Cron] Lỗi quét môn F mở lớp:', err.message);
+      }
+    },
+    {
+      scheduled: true,
+      timezone: 'Asia/Ho_Chi_Minh',
+    }
+  );
+
+  // Nhắc hạn khảo sát tự động (mốc còn 5 ngày & 24 giờ) lúc 08:30 hàng ngày
+  cron.schedule(
+    '30 8 * * *',
+    async () => {
+      try {
+        const res = await sendSurveyDeadlineReminders();
+        if (res.queuedPushes > 0) {
+          console.log(`📋 [Survey Reminder Cron] Đã xếp hàng ${res.queuedPushes} thông báo nhắc hạn khảo sát.`);
+        }
+      } catch (err) {
+        console.error('❌ [Survey Reminder Cron] Lỗi gửi nhắc hạn khảo sát:', err.message);
       }
     },
     {
