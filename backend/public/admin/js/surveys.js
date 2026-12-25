@@ -107,16 +107,115 @@
     }
 
     cachedTemplates.forEach((t) => {
+      const editBtn = el('button', {
+        className: 'btn btn-secondary',
+        style: 'padding:4px 8px;font-size:11px;',
+        text: '✏️ Sửa câu hỏi',
+        onclick: () => openTemplateQuestionsEditor(t)
+      });
+
       const tr = el('tr', {}, [
         el('td', { text: t.code, style: 'font-weight:700;font-family:monospace;' }),
         el('td', { text: t.title }),
         el('td', { text: t.sourceType === 'tuaf_qldg' ? 'CSDL Trường (QLDG)' : 'Import File' }),
         el('td', { text: AUDIENCE_LABELS[t.audienceType] || t.audienceType }),
         el('td', { text: EDU_LABELS[t.educationLevelScope] || t.educationLevelScope }),
-        el('td', { text: `${t.questionCount || 0} câu`, style: 'font-weight:700;text-align:center;' })
+        el('td', { text: `${t.questionCount || 0} câu`, style: 'font-weight:700;text-align:center;' }),
+        el('td', {}, [editBtn])
       ]);
       tbody.appendChild(tr);
     });
+  }
+
+  let editingTemplate = null;
+
+  async function openTemplateQuestionsEditor(template) {
+    editingTemplate = template;
+    const panel = $('srv-editor-panel');
+    if (!panel) return;
+    panel.style.display = 'block';
+    $('srv-editor-title').textContent = `✏️ Chỉnh sửa trực tiếp bộ câu hỏi: [${template.code}] ${template.title}`;
+    await reloadEditorQuestions();
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function reloadEditorQuestions() {
+    if (!editingTemplate) return;
+    const tbody = $('srv-editor-tbody');
+    if (!tbody) return;
+    clear(tbody);
+    try {
+      const res = await apiJson(`/api/admin/surveys/templates/${editingTemplate.id}/questions`);
+      const list = res.data || [];
+      list.forEach((q) => {
+        const inpSection = el('input', { type: 'text', value: q.sectionTitle || '', className: 'form-control', style: 'font-size:12px;min-width:140px;' });
+        const inpCode = el('input', { type: 'text', value: q.questionCode || '', className: 'form-control', style: 'font-size:12px;width:65px;' });
+        const inpText = el('input', { type: 'text', value: q.questionText || '', className: 'form-control', style: 'font-size:12px;min-width:260px;' });
+        const selType = el('select', { className: 'form-control', style: 'font-size:12px;' }, [
+          el('option', { value: 'likert_5', text: 'Likert 5 mức' }),
+          el('option', { value: 'single_choice', text: 'Chọn 1' }),
+          el('option', { value: 'multi_choice', text: 'Chọn nhiều' }),
+          el('option', { value: 'text', text: 'Tự luận mở' })
+        ]);
+        selType.value = q.questionType || 'likert_5';
+        const chkReq = el('input', { type: 'checkbox' });
+        chkReq.checked = Boolean(q.isRequired);
+
+        const btnSave = el('button', {
+          className: 'btn btn-primary',
+          style: 'padding:4px 8px;font-size:11px;margin-right:4px;',
+          text: '💾 Lưu',
+          onclick: async () => {
+            try {
+              await apiJson(`/api/admin/surveys/questions/${q.id}`, {
+                method: 'PUT',
+                body: JSON.stringify({
+                  sectionTitle: inpSection.value.trim(),
+                  questionCode: inpCode.value.trim(),
+                  questionText: inpText.value.trim(),
+                  questionType: selType.value,
+                  isRequired: chkReq.checked,
+                  isScored: selType.value !== 'text'
+                })
+              });
+              toast('success', 'Đã lưu câu hỏi — App Mobile tự cập nhật ngay!');
+            } catch (e) {
+              toast('error', e.message);
+            }
+          }
+        });
+
+        const btnDel = el('button', {
+          className: 'btn btn-secondary',
+          style: 'padding:4px 8px;font-size:11px;color:#b91c1c;',
+          text: '🗑',
+          onclick: async () => {
+            if (!confirm(`Xóa câu "${q.questionCode}: ${q.questionText}"?`)) return;
+            try {
+              await apiJson(`/api/admin/surveys/questions/${q.id}`, { method: 'DELETE' });
+              toast('success', 'Đã xóa câu hỏi.');
+              await reloadEditorQuestions();
+              await loadSurveyAdminAll();
+            } catch (e) {
+              toast('error', e.message);
+            }
+          }
+        });
+
+        tbody.appendChild(
+          el('tr', {}, [
+            el('td', {}, [inpCode]),
+            el('td', {}, [inpSection]),
+            el('td', {}, [inpText]),
+            el('td', {}, [selType]),
+            el('td', { style: 'text-align:center;' }, [chkReq]),
+            el('td', {}, [btnSave, btnDel])
+          ])
+        );
+      });
+    } catch (e) {
+      toast('error', 'Không tải được câu hỏi: ' + e.message);
+    }
   }
 
   function renderCampaignTemplateOptions() {
@@ -378,6 +477,41 @@
         try {
           const res = await apiJson('/api/admin/surveys/reminders/send', { method: 'POST' });
           toast('success', res.message);
+        } catch (e) {
+          toast('error', e.message);
+        }
+      });
+    }
+
+    const btnAddQ = $('btn-srv-add-question');
+    if (btnAddQ) {
+      btnAddQ.addEventListener('click', async () => {
+        if (!editingTemplate) return;
+        const sectionTitle = $('srv-newq-section')?.value?.trim() || 'Nội dung đánh giá';
+        const questionCode = $('srv-newq-code')?.value?.trim() || '';
+        const questionText = $('srv-newq-text')?.value?.trim() || '';
+        const questionType = $('srv-newq-type')?.value || 'likert_5';
+        if (!questionText) {
+          toast('error', 'Vui lòng nhập nội dung câu hỏi mới!');
+          return;
+        }
+        try {
+          await apiJson(`/api/admin/surveys/templates/${editingTemplate.id}/questions`, {
+            method: 'POST',
+            body: JSON.stringify({
+              sectionTitle,
+              questionCode,
+              questionText,
+              questionType,
+              isRequired: questionType !== 'text',
+              isScored: questionType !== 'text'
+            })
+          });
+          $('srv-newq-code').value = '';
+          $('srv-newq-text').value = '';
+          toast('success', 'Đã thêm câu hỏi mới — App Mobile tự hiển thị ngay!');
+          await reloadEditorQuestions();
+          await loadSurveyAdminAll();
         } catch (e) {
           toast('error', e.message);
         }

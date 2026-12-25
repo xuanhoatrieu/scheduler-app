@@ -155,3 +155,19 @@ test('surveyRules: parse import bộ câu hỏi từ CSV và JSON chuẩn xác',
   assert.equal(parsed.questions[1].questionType, 'text');
   assert.equal(parsed.questions[1].isRequired, false);
 });
+
+test('surveySeeder: mẫu phiếu chính thức TUAF_HP_DH_2026 có đủ 16 câu (13 Likert 5 mức + 3 câu góp ý mở)', () => {
+  const { TUAF_COURSE_SURVEY_TEMPLATE_DEF } = require('../services/surveySeeder');
+  assert.equal(TUAF_COURSE_SURVEY_TEMPLATE_DEF.code, 'TUAF_HP_DH_2026');
+  assert.equal(TUAF_COURSE_SURVEY_TEMPLATE_DEF.audienceType, 'student');
+  assert.equal(TUAF_COURSE_SURVEY_TEMPLATE_DEF.educationLevelScope, 'undergraduate');
+  assert.equal(TUAF_COURSE_SURVEY_TEMPLATE_DEF.scopeType, 'course_evaluation');
+  assert.equal(TUAF_COURSE_SURVEY_TEMPLATE_DEF.questions.length, 16);
+
+  const scored = TUAF_COURSE_SURVEY_TEMPLATE_DEF.questions.filter((q) => q.isScored);
+  const openText = TUAF_COURSE_SURVEY_TEMPLATE_DEF.questions.filter((q) => q.questionType === 'text');
+  assert.equal(scored.length, 13);
+  assert.equal(openText.length, 3);
+  assert.equal(scored[0].optionsJson.length, 5);
+  assert.equal(openText.map((q) => q.questionCode).join(','), '14,15,16');
+});

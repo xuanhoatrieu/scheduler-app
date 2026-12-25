@@ -2597,10 +2597,46 @@ label {
                   <th>Đối tượng</th>
                   <th>Hệ đào tạo</th>
                   <th>Số câu</th>
+                  <th>Thao tác</th>
                 </tr>
               </thead>
               <tbody id="srv-templates-tbody"></tbody>
             </table>
+          </div>
+
+          <!-- Trình chỉnh sửa trực tiếp từng câu hỏi (App Mobile tự cập nhật ngay, không cần rebuild app) -->
+          <div id="srv-editor-panel" style="display:none;margin-top:16px;padding:14px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h4 id="srv-editor-title" style="margin:0;">✏️ Chỉnh sửa câu hỏi</h4>
+              <button type="button" class="btn btn-secondary" style="padding:4px 10px;font-size:12px;" onclick="document.getElementById('srv-editor-panel').style.display='none'">Đóng</button>
+            </div>
+            <div style="display:grid;grid-template-columns:100px 180px 1fr 140px auto;gap:8px;margin-bottom:12px;">
+              <input type="text" id="srv-newq-code" class="form-control" placeholder="Mã câu">
+              <input type="text" id="srv-newq-section" class="form-control" placeholder="Nhóm/Phần">
+              <input type="text" id="srv-newq-text" class="form-control" placeholder="Nội dung câu hỏi mới...">
+              <select id="srv-newq-type" class="form-control">
+                <option value="likert_5">Likert 5 mức</option>
+                <option value="single_choice">Chọn 1</option>
+                <option value="multi_choice">Chọn nhiều</option>
+                <option value="text">Tự luận mở</option>
+              </select>
+              <button type="button" id="btn-srv-add-question" class="btn btn-primary">+ Thêm câu</button>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã</th>
+                    <th>Nhóm/Phần</th>
+                    <th>Nội dung câu hỏi</th>
+                    <th>Loại</th>
+                    <th>Bắt buộc</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="srv-editor-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
 

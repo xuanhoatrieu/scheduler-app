@@ -11,6 +11,7 @@ const { initInspectorCronJobs } = require('./jobs/inspectorReportJob');
 const { initPushJobs } = require('./jobs/pushJobs');
 const { initOneStopCronJobs } = require('./jobs/oneStopSlaJob');
 const { seedInitialServices } = require('./services/oneStopSeeder');
+const { seedInitialSurveys } = require('./services/surveySeeder');
 const { renderVerificationPageHtml } = require('./services/oneStopPdfService');
 const ServiceRequest = require('./models/ServiceRequest');
 const ServiceCatalog = require('./models/ServiceCatalog');
@@ -210,9 +211,10 @@ const startServices = async () => {
     // 1. Kết nối và đồng bộ PostgreSQL
     await connectDB();
     
-    // 2. Khởi tạo và nạp cấu hình hệ thống từ DB + Seed Danh mục Thủ tục Một cửa
+    // 2. Khởi tạo và nạp cấu hình hệ thống từ DB + Seed Danh mục Thủ tục Một cửa & Mẫu Khảo sát chuẩn TUAF
     await configService.init();
     await seedInitialServices();
+    await seedInitialSurveys().catch((e) => console.warn('⚠️ [SurveySeeder] Cảnh báo seed khảo sát:', e.message));
     
     // 3. Khởi chạy lịch chạy ngầm Cron Job
     initCronJob();

@@ -269,6 +269,113 @@ surveyAdminRouter.get('/templates/:id/questions', async (req, res) => {
 });
 
 /**
+ * PUT /api/admin/surveys/templates/:id
+ * Chỉnh sửa thông tin bộ câu hỏi (tiêu đề, mô tả, đối tượng, hệ đào tạo, trạng thái) — App Mobile nhận ngay không cần update!
+ */
+surveyAdminRouter.put('/templates/:id', async (req, res) => {
+  try {
+    const tpl = await SurveyTemplate.findByPk(req.params.id);
+    if (!tpl) return res.status(404).json({ success: false, message: 'Không tìm thấy bộ câu hỏi.' });
+    const allowed = ['title', 'description', 'audienceType', 'educationLevelScope', 'scopeType', 'isActive'];
+    const patch = {};
+    for (const f of allowed) {
+      if (req.body[f] !== undefined) patch[f] = req.body[f];
+    }
+    await tpl.update(patch);
+    res.json({ success: true, message: 'Đã cập nhật bộ câu hỏi.', data: tpl });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * POST /api/admin/surveys/templates/:id/questions
+ * Thêm 1 câu hỏi mới trực tiếp vào bộ câu hỏi trên Admin Portal
+ */
+surveyAdminRouter.post('/templates/:id/questions', async (req, res) => {
+  try {
+    const tpl = await SurveyTemplate.findByPk(req.params.id);
+    if (!tpl) return res.status(404).json({ success: false, message: 'Không tìm thấy bộ câu hỏi.' });
+    const {
+      sectionCode = null,
+      sectionTitle = 'Nội dung đánh giá',
+      questionCode = '',
+      questionText = '',
+      questionType = 'likert_5',
+      optionsJson = null,
+      isRequired = true,
+      isScored = true,
+      sortOrder = null
+    } = req.body || {};
+
+    if (!String(questionText).trim()) {
+      return res.status(400).json({ success: false, message: 'Nội dung câu hỏi không được để trống.' });
+    }
+    const maxOrder = (await SurveyQuestion.max('sortOrder', { where: { templateId: tpl.id } })) || 0;
+    const { DEFAULT_LIKERT_5_OPTIONS } = require('../utils/surveyRules');
+    const finalOptions = Array.isArray(optionsJson)
+      ? optionsJson
+      : questionType === 'likert_5' || questionType === 'rating_5'
+      ? DEFAULT_LIKERT_5_OPTIONS
+      : [];
+
+    const created = await SurveyQuestion.create({
+      templateId: tpl.id,
+      sectionCode,
+      sectionTitle: String(sectionTitle).trim(),
+      questionCode: String(questionCode || maxOrder + 1).trim(),
+      questionText: String(questionText).trim(),
+      questionType,
+      optionsJson: finalOptions,
+      isRequired: Boolean(isRequired),
+      isScored: questionType === 'text' ? false : Boolean(isScored),
+      sortOrder: sortOrder != null ? Number(sortOrder) : maxOrder + 1
+    });
+    res.status(201).json({ success: true, message: 'Đã thêm câu hỏi mới.', data: created });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * PUT /api/admin/surveys/questions/:qId
+ * Sửa trực tiếp nội dung, nhóm, loại câu hỏi, bắt buộc/tính điểm, thứ tự hoặc thang đo của 1 câu hỏi
+ */
+surveyAdminRouter.put('/questions/:qId', async (req, res) => {
+  try {
+    const q = await SurveyQuestion.findByPk(req.params.qId);
+    if (!q) return res.status(404).json({ success: false, message: 'Không tìm thấy câu hỏi.' });
+    const allowed = [
+      'sectionCode', 'sectionTitle', 'questionCode', 'questionText',
+      'questionType', 'optionsJson', 'isRequired', 'isScored', 'allowOtherText', 'sortOrder'
+    ];
+    const patch = {};
+    for (const f of allowed) {
+      if (req.body[f] !== undefined) patch[f] = req.body[f];
+    }
+    await q.update(patch);
+    res.json({ success: true, message: 'Đã lưu chỉnh sửa câu hỏi (App Mobile tự cập nhật ngay).', data: q });
+  } catch (err) {
+    res.status(400).json({ success: false, message: err.message });
+  }
+});
+
+/**
+ * DELETE /api/admin/surveys/questions/:qId
+ * Xóa 1 câu hỏi khỏi bộ câu hỏi
+ */
+surveyAdminRouter.delete('/questions/:qId', async (req, res) => {
+  try {
+    const q = await SurveyQuestion.findByPk(req.params.qId);
+    if (!q) return res.status(404).json({ success: false, message: 'Không tìm thấy câu hỏi.' });
+    await q.destroy();
+    res.json({ success: true, message: 'Đã xóa câu hỏi.' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+/**
  * GET /api/admin/surveys/campaigns
  */
 surveyAdminRouter.get('/campaigns', async (req, res) => {

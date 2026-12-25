@@ -1,28 +1,12 @@
 {
-  "active_feature": "Hệ thống Khảo sát & Đánh giá Chất lượng Đa Đối Tượng (ĐH/SĐH/GV/CBVC)",
+  "active_feature": "Hệ thống Khảo sát & ĐBCL — Đã nạp bộ câu hỏi chuẩn TUAF 16 câu (TUAF_HP_DH_2026)",
   "target_app": "TUAF Scheduler (Backend + Admin Portal + Mobile App)",
-  "plan_file": "docs/plans/active/he-thong-khao-sat-danh-gia-chat-luong-da-doi-tuong.md",
   "key_files": [
-    "backend/models/SurveyTemplate.js",
-    "backend/models/SurveyQuestion.js",
-    "backend/models/SurveyCampaign.js",
-    "backend/models/SurveyTarget.js",
-    "backend/models/SurveyParticipation.js",
-    "backend/models/SurveyResponse.js",
-    "backend/utils/surveyRules.js",
-    "backend/services/surveySyncService.js",
+    "backend/services/surveySeeder.js",
+    "backend/server.js",
     "backend/services/surveyService.js",
-    "backend/services/surveyAnalyticsService.js",
-    "backend/routes/surveyRoutes.js",
-    "backend/public/admin/js/surveys.js",
-    "backend/public/admin/index.html",
-    "mobile/screens/SurveyScreen.js",
-    "mobile/screens/GradesScreen.js",
-    "mobile/screens/ProfileScreen.js",
-    "mobile/screens/OneStopServiceScreen.js",
-    "mobile/screens/lecturer/LecturerUtilitiesScreen.js",
-    "mobile/screens/lecturer/TeachingPaymentScreen.js",
-    "mobile/navigation/LecturerNavigator.js"
+    "backend/tests/surveyCore.test.js",
+    "mobile/screens/SurveyScreen.js"
   ],
   "database": {
     "postgres_tables": [
@@ -33,33 +17,9 @@
       "SurveyParticipations",
       "SurveyResponses"
     ],
-    "tuaf_sqlserver_readonly": [
-      "QLDG_LoaiDanhGia",
-      "QLDG_TieuDe",
-      "QLDG_CauHoi",
-      "QLDG_TieuDe_CauHoi",
-      "QLDG_LoaiTraLoi_Sub",
-      "QLDG_PhamViDanhGia",
-      "QLDG_MonKhongDanhGia",
-      "dmHe",
-      "HR_DM_DONVIQUANLY",
-      "HR_LYLICH",
-      "STU_DanhSach",
-      "STU_Lop"
-    ]
+    "seeded_template_code": "TUAF_HP_DH_2026",
+    "seeded_campaign_code": "KS_HP_DH_HK1_2026_2027"
   },
-  "endpoints": [
-    "GET /api/surveys/my-pending",
-    "GET /api/surveys/campaigns/:id/form",
-    "POST /api/surveys/campaigns/:id/submit",
-    "GET /api/surveys/homeroom/:idLop/progress",
-    "GET /api/surveys/faculty/progress",
-    "POST /api/admin/surveys/templates/sync-qldg",
-    "POST /api/admin/surveys/templates/import",
-    "GET/POST/PUT /api/admin/surveys/campaigns",
-    "GET /api/admin/surveys/campaigns/:id/analytics",
-    "GET /api/admin/surveys/campaigns/:id/export"
-  ],
-  "last_status": "Hoàn thành 4/4 Phases hệ thống Khảo sát & ĐBCL: 129/129 backend unit tests PASS, đối soát SQL Server ĐH/SĐH/GV PASS, cú pháp Mobile & Admin PASS. Chờ thầy/cô nạp thêm mẫu câu hỏi riêng (nếu có) hoặc xác nhận commit/push.",
-  "updated_at": "2026-12-23T15:20:00+07:00"
+  "last_status": "Đã nạp bộ câu hỏi chính thức 16 câu (TUAF_HP_DH_2026) và mở sẵn đợt test HK1 2026-2027 (KS_HP_DH_HK1_2026_2027) vào PostgreSQL & startup seeder; 130/130 tests PASS, E2E với SV thật DTN23531700004 PASS.",
+  "updated_at": "2026-12-25T07:52:00+07:00"
 }
