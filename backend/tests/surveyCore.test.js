@@ -269,3 +269,18 @@ test('surveySeeder: bảo toàn câu hỏi đã chỉnh sửa trên Admin Portal
     SurveyQuestion.bulkCreate = origBulkCreate;
   }
 });
+
+test('server boot smoke: nạp được đầy đủ các routes & middleware trọng yếu (không thiếu module)', () => {
+  process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-secret';
+  const { surveyRouter, surveyAdminRouter } = require('../routes/surveyRoutes');
+  const adminRoutes = require('../routes/adminRoutes');
+  const scheduleRoutes = require('../routes/schedule');
+  const lecturerRoutes = require('../routes/lecturer');
+  const { oneStopRouter } = require('../routes/oneStopRoutes');
+  assert.equal(typeof surveyRouter, 'function');
+  assert.equal(typeof surveyAdminRouter, 'function');
+  assert.equal(typeof adminRoutes, 'function');
+  assert.equal(typeof scheduleRoutes, 'function');
+  assert.equal(typeof lecturerRoutes, 'function');
+  assert.equal(typeof oneStopRouter, 'function');
+});

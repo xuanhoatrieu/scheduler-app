@@ -5,13 +5,15 @@
  */
 const express = require('express');
 const authMiddleware = require('../middleware/auth');
-const requireHomeroomOf = require('../middleware/requireHomeroomOf');
+const { createLecturerAccess } = require('../middleware/requireHomeroom');
 const SurveyTemplate = require('../models/SurveyTemplate');
 const SurveyQuestion = require('../models/SurveyQuestion');
 const SurveyCampaign = require('../models/SurveyCampaign');
 const SurveyTarget = require('../models/SurveyTarget');
 const FacultyLeader = require('../models/FacultyLeader');
 const { getPool } = require('../services/namvietConnector');
+const tuafQueries = require('../services/tuafQueries');
+const { requireHomeroomOf } = createLecturerAccess({ getPool, tuafQueries });
 const {
   syncQldgTemplatesToPostgres,
   importTemplateToPostgres,

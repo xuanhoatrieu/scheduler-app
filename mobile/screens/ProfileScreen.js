@@ -375,7 +375,7 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
           <View style={styles.infoCard}>
             <View style={styles.infoCardRow}>
               <Text style={styles.infoCardLabel}>Phiên bản</Text>
-              <Text style={styles.infoCardValue}>1.3.0 (Build 46)</Text>
+              <Text style={styles.infoCardValue}>1.3.0 (Build 45)</Text>
             </View>
             <View style={styles.infoCardDivider} />
             <View style={styles.infoCardRow}>
