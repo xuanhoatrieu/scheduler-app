@@ -212,12 +212,14 @@ const TUAF_COURSE_SURVEY_TEMPLATE_DEF = {
 /**
  * Nạp (hoặc cập nhật) mẫu phiếu chính thức 16 câu và mở sẵn 1 đợt khảo sát học phần để test ngay
  */
-async function seedInitialSurveys({ createDefaultTestCampaign = true } = {}) {
+async function seedInitialSurveys({
+  createDefaultTestCampaign = process.env.SURVEY_SEED_TEST_CAMPAIGN !== 'false'
+} = {}) {
   const def = TUAF_COURSE_SURVEY_TEMPLATE_DEF;
   let templateRow = null;
 
   await sequelize.transaction(async (t) => {
-    const [row, created] = await SurveyTemplate.findOrCreate({
+    const [row] = await SurveyTemplate.findOrCreate({
       where: { code: def.code },
       defaults: {
         code: def.code,
@@ -233,23 +235,10 @@ async function seedInitialSurveys({ createDefaultTestCampaign = true } = {}) {
       transaction: t
     });
 
-    if (!created) {
-      await row.update(
-        {
-          title: def.title,
-          description: def.description,
-          audienceType: def.audienceType,
-          educationLevelScope: def.educationLevelScope,
-          scopeType: def.scopeType,
-          isActive: true
-        },
-        { transaction: t }
-      );
-    }
-
+    // Chỉ nạp 16 câu hỏi mặc định khi mẫu phiếu chưa có câu hỏi nào
+    // (bảo toàn mọi chỉnh sửa thêm/sửa/xóa câu hỏi của Admin trên Web Portal qua các lần restart)
     const existingQCount = await SurveyQuestion.count({ where: { templateId: row.id }, transaction: t });
-    if (existingQCount !== def.questions.length) {
-      await SurveyQuestion.destroy({ where: { templateId: row.id }, transaction: t });
+    if (existingQCount === 0) {
       await SurveyQuestion.bulkCreate(
         def.questions.map((q) => ({ ...q, templateId: row.id })),
         { transaction: t }

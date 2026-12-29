@@ -487,6 +487,109 @@ function parseImportedTemplatePayload(payload = {}) {
   };
 }
 
+function normalizeSemesterNumber(semester) {
+  if (semester == null) return null;
+  const m = String(semester).match(/\d+/);
+  return m ? parseInt(m[0], 10) : null;
+}
+
+function normalizeSchoolYearKey(schoolYear) {
+  if (!schoolYear) return '';
+  return String(schoolYear).trim().replace(/_/g, '-');
+}
+
+/**
+ * Áp dụng chế tài khóa điểm học phần (lock_course_grade) lên danh sách bảng điểm nhiều học kỳ (/api/grades/all).
+ * Môn học thuộc học kỳ/năm học có đợt khảo sát lock_course_grade đang mở và CHƯA hoàn thành (App + Web Trường)
+ * sẽ bị che điểm thành phần & tổng kết cho đến khi SV nộp phiếu.
+ */
+function applyCourseGradeSurveyLocks(semesterGroups = [], pendingSurveys = null) {
+  const campaigns = Array.isArray(pendingSurveys?.campaigns) ? pendingSurveys.campaigns : [];
+  const lockCampaigns = campaigns.filter(
+    (c) => c && c.enforcementMode === 'lock_course_grade' && c.scopeType === 'course_evaluation'
+  );
+
+  if (lockCampaigns.length === 0 || !Array.isArray(semesterGroups) || semesterGroups.length === 0) {
+    return { groups: semesterGroups, lockedCoursesCount: 0 };
+  }
+
+  // Gom các môn chưa khảo sát theo khóa (schoolYear, semesterNum)
+  const pendingLockEntries = [];
+  for (const camp of lockCampaigns) {
+    const campYear = normalizeSchoolYearKey(camp.schoolYear);
+    const campSem = normalizeSemesterNumber(camp.semester);
+    const targets = Array.isArray(camp.targets) ? camp.targets : [];
+    for (const t of targets) {
+      if (t.completed) continue;
+      const meta = t.metaJson || {};
+      const tYear = normalizeSchoolYearKey(meta.schoolYear || campYear);
+      const tSem = normalizeSemesterNumber(meta.semester != null ? meta.semester : campSem);
+      const code = String(meta.courseCode || '').trim().toUpperCase();
+      const name = String(meta.courseName || t.targetName || '').trim().toLowerCase();
+      if (!code && !name) continue;
+      pendingLockEntries.push({
+        year: tYear,
+        sem: tSem,
+        code,
+        name,
+        campaignId: camp.id,
+        campaignTitle: camp.title || 'Khảo sát học phần'
+      });
+    }
+  }
+
+  if (pendingLockEntries.length === 0) {
+    return { groups: semesterGroups, lockedCoursesCount: 0 };
+  }
+
+  let lockedCoursesCount = 0;
+  const maskedGroups = semesterGroups.map((group) => {
+    const gYear = normalizeSchoolYearKey(group.schoolYear);
+    const gSem = normalizeSemesterNumber(group.semester);
+    const courses = Array.isArray(group.courses) ? group.courses : [];
+
+    const maskedCourses = courses.map((course) => {
+      const plain = typeof course?.toJSON === 'function' ? course.toJSON() : { ...course };
+      const cCode = String(plain.courseCode || '').trim().toUpperCase();
+      const cName = String(plain.courseName || '').trim().toLowerCase();
+
+      const matched = pendingLockEntries.find((entry) => {
+        if (entry.year && gYear && entry.year !== gYear) return false;
+        if (entry.sem != null && gSem != null && entry.sem !== gSem) return false;
+        if (entry.code && cCode && entry.code === cCode) return true;
+        if (entry.name && cName && entry.name === cName) return true;
+        return false;
+      });
+
+      if (!matched) {
+        return { ...plain, surveyLocked: false };
+      }
+
+      lockedCoursesCount += 1;
+      return {
+        ...plain,
+        processGrade: null,
+        midtermGrade: null,
+        finalGrade: null,
+        totalGrade10: null,
+        totalGrade4: null,
+        letterGrade: null,
+        surveyLocked: true,
+        surveyCampaignId: matched.campaignId,
+        surveyCampaignTitle: matched.campaignTitle,
+        surveyMessage: 'Hoàn thành khảo sát học phần để mở khóa xem điểm'
+      };
+    });
+
+    return {
+      ...group,
+      courses: maskedCourses
+    };
+  });
+
+  return { groups: maskedGroups, lockedCoursesCount };
+}
+
 module.exports = {
   POSTGRADUATE_HE_IDS,
   UNDERGRADUATE_HE_IDS,
@@ -497,5 +600,6 @@ module.exports = {
   isUserEligibleForCampaign,
   evaluateResponseQuality,
   buildAnonymousResponsePayload,
-  parseImportedTemplatePayload
+  parseImportedTemplatePayload,
+  applyCourseGradeSurveyLocks
 };

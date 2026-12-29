@@ -375,7 +375,7 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
           <View style={styles.infoCard}>
             <View style={styles.infoCardRow}>
               <Text style={styles.infoCardLabel}>Phiên bản</Text>
-              <Text style={styles.infoCardValue}>1.1.7 (Build 44)</Text>
+              <Text style={styles.infoCardValue}>1.3.0 (Build 46)</Text>
             </View>
             <View style={styles.infoCardDivider} />
             <View style={styles.infoCardRow}>
@@ -465,6 +465,24 @@ const styles = StyleSheet.create({
   // Action Section
   actionSection: { paddingHorizontal: 16, marginTop: 8 },
   sectionTitle: { fontSize: 11, fontWeight: '700', color: Colors.textSecondary, letterSpacing: 1, marginBottom: 10 },
+  syncButton: {
+    backgroundColor: Colors.primary,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+    elevation: 2,
+    shadowColor: Colors.shadowColor,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12,
+    shadowRadius: 4,
+  },
+  syncButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: Colors.textOnPrimary,
+    flex: 1,
+  },
   syncHistoryBtn: {
     backgroundColor: Colors.primary, borderRadius: 16, padding: 16,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',

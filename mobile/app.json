@@ -58,7 +58,9 @@
       "buildNumber": "46",
       "supportsTablet": false,
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSCameraUsageDescription": "Ứng dụng cần quyền truy cập Camera để chụp ảnh chữ ký điện tử khi nộp hồ sơ Một cửa.",
+        "NSPhotoLibraryUsageDescription": "Ứng dụng cần quyền truy cập Thư viện ảnh để tải ảnh chữ ký điện tử lên hồ sơ Một cửa."
       }
     },
     "web": {

@@ -859,8 +859,9 @@ export default function GradesScreen({ user }) {
 
                 {/* Danh sách các môn học trong kỳ */}
                 {isExpanded && semCourses.map((course, cIdx) => {
-                  const gradeColor = getGradeColor(course.letterGrade);
-                  const isFailed = course.letterGrade === 'F';
+                  const isLocked = Boolean(course.surveyLocked);
+                  const gradeColor = isLocked ? '#d97706' : getGradeColor(course.letterGrade);
+                  const isFailed = !isLocked && course.letterGrade === 'F';
 
                   return (
                     <View key={cIdx} style={[styles.gradeCard, isFailed && styles.gradeCardFailed]}>
@@ -876,53 +877,91 @@ export default function GradesScreen({ user }) {
                             </View>
                           </View>
                         </View>
-                        <View style={[styles.letterBadge, { backgroundColor: gradeColor + '15' }]}>
-                          <Text style={[styles.letterText, { color: gradeColor }]}>
-                            {course.letterGrade || '-'}
-                          </Text>
-                        </View>
+                        {isLocked ? (
+                          <View style={[styles.letterBadge, { backgroundColor: '#fef3c7' }]}>
+                            <Ionicons name="lock-closed" size={16} color="#b45309" />
+                          </View>
+                        ) : (
+                          <View style={[styles.letterBadge, { backgroundColor: gradeColor + '15' }]}>
+                            <Text style={[styles.letterText, { color: gradeColor }]}>
+                              {course.letterGrade || '-'}
+                            </Text>
+                          </View>
+                        )}
                       </View>
 
-                      {/* Cảnh báo môn F */}
-                      {isFailed && (
-                        <View style={styles.failedNotice}>
-                          <Ionicons name="alert-circle-outline" size={13} color={Colors.gradeF} />
-                          <Text style={styles.failedNoticeText}>
-                            Môn học chưa đạt (F) — Không được tính vào tín chỉ tích lũy
+                      {isLocked ? (
+                        <TouchableOpacity
+                          style={{
+                            marginTop: 8,
+                            backgroundColor: '#fffbeb',
+                            borderColor: '#fcd34d',
+                            borderWidth: 1,
+                            borderRadius: 10,
+                            paddingHorizontal: 12,
+                            paddingVertical: 9,
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                          }}
+                          activeOpacity={0.8}
+                          onPress={() => setSurveyModalVisible(true)}
+                        >
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
+                            <Ionicons name="clipboard-outline" size={15} color="#b45309" />
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#92400e', flex: 1 }}>
+                              {course.surveyMessage || 'Hoàn thành khảo sát học phần để mở khóa điểm'}
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 11, fontWeight: '800', color: '#b45309' }}>
+                            Đánh giá →
                           </Text>
-                        </View>
+                        </TouchableOpacity>
+                      ) : (
+                        <>
+                          {/* Cảnh báo môn F */}
+                          {isFailed && (
+                            <View style={styles.failedNotice}>
+                              <Ionicons name="alert-circle-outline" size={13} color={Colors.gradeF} />
+                              <Text style={styles.failedNoticeText}>
+                                Môn học chưa đạt (F) — Không được tính vào tín chỉ tích lũy
+                              </Text>
+                            </View>
+                          )}
+
+                          <View style={styles.gradeGrid}>
+                            <View style={styles.gradeCol}>
+                              <Text style={styles.gradeColVal}>{course.processGrade ?? '-'}</Text>
+                              <Text style={styles.gradeColLbl}>CC</Text>
+                            </View>
+                            <View style={styles.gradeColDivider} />
+                            <View style={styles.gradeCol}>
+                              <Text style={styles.gradeColVal}>{course.midtermGrade ?? '-'}</Text>
+                              <Text style={styles.gradeColLbl}>GK</Text>
+                            </View>
+                            <View style={styles.gradeColDivider} />
+                            <View style={styles.gradeCol}>
+                              <Text style={styles.gradeColVal}>{course.finalGrade ?? '-'}</Text>
+                              <Text style={styles.gradeColLbl}>CK</Text>
+                            </View>
+                            <View style={styles.gradeColDivider} />
+                            <View style={styles.gradeCol}>
+                              <Text style={[styles.gradeColVal, { color: gradeColor, fontWeight: '800' }]}>
+                                {course.totalGrade10 ?? '-'}
+                              </Text>
+                              <Text style={[styles.gradeColLbl, { color: gradeColor, fontWeight: '600' }]}>TK10</Text>
+                            </View>
+                            <View style={styles.gradeColDivider} />
+                            <View style={styles.gradeCol}>
+                              <Text style={[styles.gradeColVal, { color: gradeColor, fontWeight: '800' }]}>
+                                {course.totalGrade4 != null ? Number(course.totalGrade4).toFixed(1) : '-'}
+                              </Text>
+                              <Text style={[styles.gradeColLbl, { color: gradeColor, fontWeight: '600' }]}>TK4</Text>
+                            </View>
+                          </View>
+                        </>
                       )}
-
-                      <View style={styles.gradeGrid}>
-                        <View style={styles.gradeCol}>
-                          <Text style={styles.gradeColVal}>{course.processGrade ?? '-'}</Text>
-                          <Text style={styles.gradeColLbl}>CC</Text>
-                        </View>
-                        <View style={styles.gradeColDivider} />
-                        <View style={styles.gradeCol}>
-                          <Text style={styles.gradeColVal}>{course.midtermGrade ?? '-'}</Text>
-                          <Text style={styles.gradeColLbl}>GK</Text>
-                        </View>
-                        <View style={styles.gradeColDivider} />
-                        <View style={styles.gradeCol}>
-                          <Text style={styles.gradeColVal}>{course.finalGrade ?? '-'}</Text>
-                          <Text style={styles.gradeColLbl}>CK</Text>
-                        </View>
-                        <View style={styles.gradeColDivider} />
-                        <View style={styles.gradeCol}>
-                          <Text style={[styles.gradeColVal, { color: gradeColor, fontWeight: '800' }]}>
-                            {course.totalGrade10 ?? '-'}
-                          </Text>
-                          <Text style={[styles.gradeColLbl, { color: gradeColor, fontWeight: '600' }]}>TK10</Text>
-                        </View>
-                        <View style={styles.gradeColDivider} />
-                        <View style={styles.gradeCol}>
-                          <Text style={[styles.gradeColVal, { color: gradeColor, fontWeight: '800' }]}>
-                            {course.totalGrade4 != null ? Number(course.totalGrade4).toFixed(1) : '-'}
-                          </Text>
-                          <Text style={[styles.gradeColLbl, { color: gradeColor, fontWeight: '600' }]}>TK4</Text>
-                        </View>
-                      </View>
                     </View>
                   );
                 })}

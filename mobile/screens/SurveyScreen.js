@@ -3,9 +3,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Modal,
+  KeyboardAvoidingView,
+  Platform,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +13,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   getMyPendingSurveys,
   getSurveyCampaignForm,
@@ -29,6 +30,7 @@ const ENFORCEMENT_LABELS = {
 };
 
 export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [data, setData] = useState(null);
@@ -204,8 +206,191 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
     : 0;
   const totalQuestions = activeTask?.questions?.length || 0;
 
+  if (activeTask) {
+    return (
+      <SafeAreaView style={styles.container} edges={['top']}>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => setActiveTask(null)} style={styles.backBtn}>
+            <Ionicons name="arrow-back" size={22} color={Colors.textPrimary} />
+          </TouchableOpacity>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {activeTask?.target?.targetName || 'Phiếu khảo sát'}
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              Đã trả lời {answeredCount}/{totalQuestions} câu • Ẩn danh tuyệt đối
+            </Text>
+          </View>
+        </View>
+
+        {/* PROGRESS BAR */}
+        <View style={styles.progressTrack}>
+          <View
+            style={[
+              styles.progressFill,
+              { width: `${totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0}%` },
+            ]}
+          />
+        </View>
+
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ padding: 16, paddingBottom: 24 }}
+            keyboardShouldPersistTaps="handled"
+          >
+            {activeTask?.campaign?.description ? (
+              <View style={styles.descBox}>
+                <Text style={styles.descText}>{activeTask.campaign.description}</Text>
+              </View>
+            ) : null}
+
+            {(activeTask?.questions || []).map((q, idx) => {
+              const prevSec = idx > 0 ? activeTask.questions[idx - 1].sectionTitle : null;
+              const showSection = q.sectionTitle && q.sectionTitle !== prevSec;
+              const currentAns = answers[q.id];
+              const options = Array.isArray(q.optionsJson) && q.optionsJson.length > 0
+                ? q.optionsJson
+                : [
+                    { value: '1', label: '1', score: 1 },
+                    { value: '2', label: '2', score: 2 },
+                    { value: '3', label: '3', score: 3 },
+                    { value: '4', label: '4', score: 4 },
+                    { value: '5', label: '5', score: 5 },
+                  ];
+
+              return (
+                <View key={q.id || idx}>
+                  {showSection && (
+                    <Text style={styles.sectionHeading}>{q.sectionTitle}</Text>
+                  )}
+                  <View style={styles.questionCard}>
+                    <Text style={styles.questionText}>
+                      <Text style={{ color: Colors.primary, fontWeight: '800' }}>
+                        {q.questionCode ? `${q.questionCode}. ` : `${idx + 1}. `}
+                      </Text>
+                      {q.questionText}
+                      {q.isRequired ? <Text style={{ color: '#dc2626' }}> *</Text> : null}
+                    </Text>
+
+                    {q.questionType === 'text' ? (
+                      <TextInput
+                        style={styles.textArea}
+                        multiline
+                        placeholder="Nhập ý kiến của bạn..."
+                        placeholderTextColor={Colors.textMuted}
+                        value={currentAns?.textValue || ''}
+                        onChangeText={(txt) => setTextAnswer(q.id, txt)}
+                      />
+                    ) : q.questionType === 'likert_5' || q.questionType === 'rating_5' ? (
+                      <View>
+                        <View style={styles.likertRow}>
+                          {options.map((opt) => {
+                            const selected = String(currentAns?.value || '') === String(opt.value);
+                            return (
+                              <TouchableOpacity
+                                key={opt.value}
+                                style={[styles.likertPill, selected && styles.likertPillSelected]}
+                                onPress={() => setSingleAnswer(q.id, opt)}
+                              >
+                                <Text style={[styles.likertNum, selected && styles.likertNumSelected]}>
+                                  {opt.score != null ? opt.score : opt.value}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                        <View style={styles.likertLegendRow}>
+                          <Text style={styles.likertLegend} numberOfLines={1}>
+                            1: {options[0]?.label || 'Rất không đồng ý'}
+                          </Text>
+                          <Text style={styles.likertLegend} numberOfLines={1}>
+                            5: {options[options.length - 1]?.label || 'Rất đồng ý'}
+                          </Text>
+                        </View>
+                        {currentAns?.value ? (
+                          <Text style={styles.selectedHint}>
+                            Đã chọn: {options.find((o) => String(o.value) === String(currentAns.value))?.label || currentAns.value}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : (
+                      <View style={{ gap: 6, marginTop: 8 }}>
+                        {options.map((opt) => {
+                          const isMulti = q.questionType === 'multi_choice';
+                          const selected = isMulti
+                            ? (currentAns?.values || []).includes(String(opt.value))
+                            : String(currentAns?.value || '') === String(opt.value);
+                          return (
+                            <TouchableOpacity
+                              key={opt.value}
+                              style={[styles.choiceOption, selected && styles.choiceOptionSelected]}
+                              onPress={() =>
+                                isMulti ? toggleMultiAnswer(q.id, opt) : setSingleAnswer(q.id, opt)
+                              }
+                            >
+                              <Ionicons
+                                name={
+                                  isMulti
+                                    ? selected
+                                      ? 'checkbox'
+                                      : 'square-outline'
+                                    : selected
+                                    ? 'radio-button-on'
+                                    : 'radio-button-off'
+                                }
+                                size={18}
+                                color={selected ? Colors.primary : Colors.textMuted}
+                              />
+                              <Text style={[styles.choiceText, selected && { color: Colors.primary, fontWeight: '700' }]}>
+                                {opt.label}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                </View>
+              );
+            })}
+
+            {/* OPEN FEEDBACK */}
+            <View style={styles.questionCard}>
+              <Text style={styles.questionText}>Ý kiến đóng góp / Đề xuất cải tiến thêm (tùy chọn)</Text>
+              <TextInput
+                style={styles.textArea}
+                multiline
+                placeholder="Góp ý mang tính xây dựng của bạn hoàn toàn ẩn danh..."
+                placeholderTextColor={Colors.textMuted}
+                value={openFeedback}
+                onChangeText={setOpenFeedback}
+              />
+            </View>
+          </ScrollView>
+
+          <View style={[styles.submitBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+            <TouchableOpacity
+              style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
+              disabled={submitting}
+              onPress={handleSubmitForm}
+            >
+              <Ionicons name="send" size={16} color="#fff" />
+              <Text style={styles.submitBtnText}>
+                {submitting ? 'Đang gửi ẩn danh...' : 'Gửi Phiếu Khảo Sát'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    );
+  }
+
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       {/* HEADER */}
       <View style={styles.header}>
         {onBack ? (
@@ -337,183 +522,6 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
           <Text style={{ color: '#fff', marginTop: 8, fontWeight: '700' }}>Đang tải câu hỏi...</Text>
         </View>
       )}
-
-      {/* MODAL LÀM PHIẾU KHẢO SÁT */}
-      <Modal
-        visible={Boolean(activeTask)}
-        animationType="slide"
-        onRequestClose={() => setActiveTask(null)}
-      >
-        <SafeAreaView style={styles.container}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={() => setActiveTask(null)} style={styles.backBtn}>
-              <Ionicons name="close" size={24} color={Colors.textPrimary} />
-            </TouchableOpacity>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.headerTitle} numberOfLines={1}>
-                {activeTask?.target?.targetName || 'Phiếu khảo sát'}
-              </Text>
-              <Text style={styles.headerSub} numberOfLines={1}>
-                Đã trả lời {answeredCount}/{totalQuestions} câu • Ẩn danh tuyệt đối
-              </Text>
-            </View>
-          </View>
-
-          {/* PROGRESS BAR */}
-          <View style={styles.progressTrack}>
-            <View
-              style={[
-                styles.progressFill,
-                { width: `${totalQuestions > 0 ? Math.round((answeredCount / totalQuestions) * 100) : 0}%` },
-              ]}
-            />
-          </View>
-
-          <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 100 }}>
-            {activeTask?.campaign?.description ? (
-              <View style={styles.descBox}>
-                <Text style={styles.descText}>{activeTask.campaign.description}</Text>
-              </View>
-            ) : null}
-
-            {(activeTask?.questions || []).map((q, idx) => {
-              const prevSec = idx > 0 ? activeTask.questions[idx - 1].sectionTitle : null;
-              const showSection = q.sectionTitle && q.sectionTitle !== prevSec;
-              const currentAns = answers[q.id];
-              const options = Array.isArray(q.optionsJson) && q.optionsJson.length > 0
-                ? q.optionsJson
-                : [
-                    { value: '1', label: '1', score: 1 },
-                    { value: '2', label: '2', score: 2 },
-                    { value: '3', label: '3', score: 3 },
-                    { value: '4', label: '4', score: 4 },
-                    { value: '5', label: '5', score: 5 },
-                  ];
-
-              return (
-                <View key={q.id || idx}>
-                  {showSection && (
-                    <Text style={styles.sectionHeading}>{q.sectionTitle}</Text>
-                  )}
-                  <View style={styles.questionCard}>
-                    <Text style={styles.questionText}>
-                      <Text style={{ color: Colors.primary, fontWeight: '800' }}>
-                        {q.questionCode ? `${q.questionCode}. ` : `${idx + 1}. `}
-                      </Text>
-                      {q.questionText}
-                      {q.isRequired ? <Text style={{ color: '#dc2626' }}> *</Text> : null}
-                    </Text>
-
-                    {q.questionType === 'text' ? (
-                      <TextInput
-                        style={styles.textArea}
-                        multiline
-                        placeholder="Nhập ý kiến của bạn..."
-                        placeholderTextColor={Colors.textMuted}
-                        value={currentAns?.textValue || ''}
-                        onChangeText={(txt) => setTextAnswer(q.id, txt)}
-                      />
-                    ) : q.questionType === 'likert_5' || q.questionType === 'rating_5' ? (
-                      <View>
-                        <View style={styles.likertRow}>
-                          {options.map((opt) => {
-                            const selected = String(currentAns?.value || '') === String(opt.value);
-                            return (
-                              <TouchableOpacity
-                                key={opt.value}
-                                style={[styles.likertPill, selected && styles.likertPillSelected]}
-                                onPress={() => setSingleAnswer(q.id, opt)}
-                              >
-                                <Text style={[styles.likertNum, selected && styles.likertNumSelected]}>
-                                  {opt.score != null ? opt.score : opt.value}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
-                        </View>
-                        <View style={styles.likertLegendRow}>
-                          <Text style={styles.likertLegend} numberOfLines={1}>
-                            1: {options[0]?.label || 'Rất không đồng ý'}
-                          </Text>
-                          <Text style={styles.likertLegend} numberOfLines={1}>
-                            5: {options[options.length - 1]?.label || 'Rất đồng ý'}
-                          </Text>
-                        </View>
-                        {currentAns?.value ? (
-                          <Text style={styles.selectedHint}>
-                            Đã chọn: {options.find((o) => String(o.value) === String(currentAns.value))?.label || currentAns.value}
-                          </Text>
-                        ) : null}
-                      </View>
-                    ) : (
-                      <View style={{ gap: 6, marginTop: 8 }}>
-                        {options.map((opt) => {
-                          const isMulti = q.questionType === 'multi_choice';
-                          const selected = isMulti
-                            ? (currentAns?.values || []).includes(String(opt.value))
-                            : String(currentAns?.value || '') === String(opt.value);
-                          return (
-                            <TouchableOpacity
-                              key={opt.value}
-                              style={[styles.choiceOption, selected && styles.choiceOptionSelected]}
-                              onPress={() =>
-                                isMulti ? toggleMultiAnswer(q.id, opt) : setSingleAnswer(q.id, opt)
-                              }
-                            >
-                              <Ionicons
-                                name={
-                                  isMulti
-                                    ? selected
-                                      ? 'checkbox'
-                                      : 'square-outline'
-                                    : selected
-                                    ? 'radio-button-on'
-                                    : 'radio-button-off'
-                                }
-                                size={18}
-                                color={selected ? Colors.primary : Colors.textMuted}
-                              />
-                              <Text style={[styles.choiceText, selected && { color: Colors.primary, fontWeight: '700' }]}>
-                                {opt.label}
-                              </Text>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </View>
-                    )}
-                  </View>
-                </View>
-              );
-            })}
-
-            {/* OPEN FEEDBACK */}
-            <View style={styles.questionCard}>
-              <Text style={styles.questionText}>Ý kiến đóng góp / Đề xuất cải tiến thêm (tùy chọn)</Text>
-              <TextInput
-                style={styles.textArea}
-                multiline
-                placeholder="Góp ý mang tính xây dựng của bạn hoàn toàn ẩn danh..."
-                placeholderTextColor={Colors.textMuted}
-                value={openFeedback}
-                onChangeText={setOpenFeedback}
-              />
-            </View>
-          </ScrollView>
-
-          <View style={styles.submitBar}>
-            <TouchableOpacity
-              style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
-              disabled={submitting}
-              onPress={handleSubmitForm}
-            >
-              <Ionicons name="send" size={16} color="#fff" />
-              <Text style={styles.submitBtnText}>
-                {submitting ? 'Đang gửi ẩn danh...' : 'Gửi Phiếu Khảo Sát'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </SafeAreaView>
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -689,12 +697,9 @@ const styles = StyleSheet.create({
     backgroundColor: '#f8fafc',
   },
   submitBar: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
     backgroundColor: Colors.surface,
-    padding: 14,
+    paddingHorizontal: 14,
+    paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: Colors.borderLight,
   },

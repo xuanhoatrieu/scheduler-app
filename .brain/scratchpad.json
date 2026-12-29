@@ -1,12 +1,20 @@
 {
-  "active_feature": "Hệ thống Khảo sát & ĐBCL — Đã nạp bộ câu hỏi chuẩn TUAF 16 câu (TUAF_HP_DH_2026)",
-  "target_app": "TUAF Scheduler (Backend + Admin Portal + Mobile App)",
+  "active_feature": "Rà soát & sửa lỗi toàn diện trước khi commit và phát hành TestFlight (v1.3.0 / Build 46)",
+  "target_app": "TUAF Scheduler (Backend + Mobile App iOS/Android)",
   "key_files": [
+    "mobile/screens/lecturer/StudentAttendanceScreen.js",
+    "mobile/screens/lecturer/ClassListScreen.js",
+    "mobile/screens/lecturer/AcademicDocumentsScreen.js",
+    "mobile/screens/ProfileScreen.js",
+    "mobile/screens/SurveyScreen.js",
+    "mobile/screens/GradesScreen.js",
+    "mobile/app.json",
+    "mobile/package.json",
     "backend/services/surveySeeder.js",
-    "backend/server.js",
-    "backend/services/surveyService.js",
+    "backend/utils/surveyRules.js",
+    "backend/routes/schedule.js",
     "backend/tests/surveyCore.test.js",
-    "mobile/screens/SurveyScreen.js"
+    "backend/package.json"
   ],
   "database": {
     "postgres_tables": [
@@ -20,6 +28,11 @@
     "seeded_template_code": "TUAF_HP_DH_2026",
     "seeded_campaign_code": "KS_HP_DH_HK1_2026_2027"
   },
-  "last_status": "Đã nạp bộ câu hỏi chính thức 16 câu (TUAF_HP_DH_2026) và mở sẵn đợt test HK1 2026-2027 (KS_HP_DH_HK1_2026_2027) vào PostgreSQL & startup seeder; 130/130 tests PASS, E2E với SV thật DTN23531700004 PASS.",
-  "updated_at": "2026-12-25T07:52:00+07:00"
+  "endpoints": [
+    "GET /api/grades/all",
+    "GET /api/surveys/my-pending",
+    "POST /api/surveys/campaigns/:id/submit"
+  ],
+  "last_status": "Đã sửa xong toàn bộ lỗi Mức 1-3 trước TestFlight; 133/133 backend tests PASS, 43/43 mobile files parse PASS. Chưa commit/push và production backend chưa deploy bản v1.1.0-v1.2.1+.",
+  "updated_at": "2026-12-29T22:10:00+07:00"
 }

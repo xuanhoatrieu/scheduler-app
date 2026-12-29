@@ -991,9 +991,24 @@ router.get('/grades/all', authMiddleware, async (req, res) => {
       }
     }
 
+    // 6. Áp dụng chế tài khóa điểm học phần (lock_course_grade) theo đợt khảo sát đang mở (nếu có)
+    let finalGroups = enrichedGroups;
+    let surveyLockedCoursesCount = 0;
+    try {
+      const { getPendingSurveysForUser } = require('../services/surveyService');
+      const { applyCourseGradeSurveyLocks } = require('../utils/surveyRules');
+      const pendingSurveys = await getPendingSurveysForUser(req.user, pool);
+      const lockRes = applyCourseGradeSurveyLocks(enrichedGroups, pendingSurveys);
+      finalGroups = lockRes.groups;
+      surveyLockedCoursesCount = lockRes.lockedCoursesCount;
+    } catch (lockErr) {
+      console.warn('⚠️ [API /grades/all] Bỏ qua kiểm tra khóa điểm khảo sát:', lockErr.message);
+    }
+
     res.json({
       success: true,
-      data: enrichedGroups,
+      data: finalGroups,
+      surveyLockedCoursesCount,
       summary: {
         totalCourses,
         totalSemesters,

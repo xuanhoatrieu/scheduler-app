@@ -9,7 +9,8 @@ const {
   isUserEligibleForCampaign,
   evaluateResponseQuality,
   buildAnonymousResponsePayload,
-  parseImportedTemplatePayload
+  parseImportedTemplatePayload,
+  applyCourseGradeSurveyLocks
 } = require('../utils/surveyRules');
 
 test('surveyRules: phân loại chính xác Đại học vs Sau đại học (Thạc sĩ / Tiến sĩ / CTTT SĐH)', () => {
@@ -170,4 +171,101 @@ test('surveySeeder: mẫu phiếu chính thức TUAF_HP_DH_2026 có đủ 16 câ
   assert.equal(openText.length, 3);
   assert.equal(scored[0].optionsJson.length, 5);
   assert.equal(openText.map((q) => q.questionCode).join(','), '14,15,16');
+});
+
+test('surveyRules: applyCourseGradeSurveyLocks che điểm môn chưa khảo sát và mở khóa môn đã khảo sát trên /grades/all', () => {
+  const groups = [
+    {
+      semester: 'HocKy1',
+      schoolYear: '2026-2027',
+      courses: [
+        { courseCode: 'CS101', courseName: 'Tin học đại cương', credits: 3, processGrade: 9, midtermGrade: 8, finalGrade: 8.5, totalGrade10: 8.5, totalGrade4: 4.0, letterGrade: 'A' },
+        { courseCode: 'EC201', courseName: 'Kinh tế vi mô', credits: 3, processGrade: 8, midtermGrade: 7, finalGrade: 7.5, totalGrade10: 7.5, totalGrade4: 3.0, letterGrade: 'B' }
+      ]
+    },
+    {
+      semester: 'HocKy2',
+      schoolYear: '2025-2026',
+      courses: [
+        { courseCode: 'CS101', courseName: 'Tin học đại cương', credits: 3, totalGrade10: 9.0, totalGrade4: 4.0, letterGrade: 'A' }
+      ]
+    }
+  ];
+
+  const pendingSurveys = {
+    campaigns: [
+      {
+        id: 'camp-1',
+        title: 'Khảo sát HK1 2026-2027',
+        enforcementMode: 'lock_course_grade',
+        scopeType: 'course_evaluation',
+        semester: 1,
+        schoolYear: '2026-2027',
+        targets: [
+          { targetKey: 'mon_1', targetName: 'Tin học đại cương', completed: false, metaJson: { courseCode: 'CS101', courseName: 'Tin học đại cương', semester: 1, schoolYear: '2026-2027' } },
+          { targetKey: 'mon_2', targetName: 'Kinh tế vi mô', completed: true, metaJson: { courseCode: 'EC201', courseName: 'Kinh tế vi mô', semester: 1, schoolYear: '2026-2027' } }
+        ]
+      }
+    ]
+  };
+
+  const { groups: masked, lockedCoursesCount } = applyCourseGradeSurveyLocks(groups, pendingSurveys);
+  assert.equal(lockedCoursesCount, 1);
+
+  // Môn chưa khảo sát ở HK1 2026-2027 bị khóa và che điểm
+  const cs101 = masked[0].courses[0];
+  assert.equal(cs101.surveyLocked, true);
+  assert.equal(cs101.totalGrade10, null);
+  assert.equal(cs101.letterGrade, null);
+  assert.equal(cs101.surveyCampaignId, 'camp-1');
+
+  // Môn đã khảo sát mở khóa bình thường
+  const ec201 = masked[0].courses[1];
+  assert.equal(ec201.surveyLocked, false);
+  assert.equal(ec201.totalGrade10, 7.5);
+  assert.equal(ec201.letterGrade, 'B');
+
+  // Cùng mã môn ở học kỳ khác KHÔNG bị ảnh hưởng
+  const oldCs101 = masked[1].courses[0];
+  assert.equal(oldCs101.surveyLocked, false);
+  assert.equal(oldCs101.letterGrade, 'A');
+});
+
+test('surveySeeder: bảo toàn câu hỏi đã chỉnh sửa trên Admin Portal khi server restart (existingQCount > 0)', async () => {
+  const { sequelize } = require('../config/db');
+  const SurveyTemplate = require('../models/SurveyTemplate');
+  const SurveyQuestion = require('../models/SurveyQuestion');
+  const { seedInitialSurveys } = require('../services/surveySeeder');
+
+  const origTx = sequelize.transaction;
+  const origFindOrCreate = SurveyTemplate.findOrCreate;
+  const origCount = SurveyQuestion.count;
+  const origDestroy = SurveyQuestion.destroy;
+  const origBulkCreate = SurveyQuestion.bulkCreate;
+
+  let destroyCalled = false;
+  let bulkCreateCalled = false;
+  let updateCalled = false;
+
+  try {
+    sequelize.transaction = async (fn) => fn({});
+    SurveyTemplate.findOrCreate = async () => [
+      { id: 'tpl-1', update: async () => { updateCalled = true; } },
+      false
+    ];
+    SurveyQuestion.count = async () => 18; // Giả lập Admin đã thêm 2 câu (18 != 16)
+    SurveyQuestion.destroy = async () => { destroyCalled = true; };
+    SurveyQuestion.bulkCreate = async () => { bulkCreateCalled = true; };
+
+    await seedInitialSurveys({ createDefaultTestCampaign: false });
+    assert.equal(updateCalled, false);
+    assert.equal(destroyCalled, false);
+    assert.equal(bulkCreateCalled, false);
+  } finally {
+    sequelize.transaction = origTx;
+    SurveyTemplate.findOrCreate = origFindOrCreate;
+    SurveyQuestion.count = origCount;
+    SurveyQuestion.destroy = origDestroy;
+    SurveyQuestion.bulkCreate = origBulkCreate;
+  }
 });
