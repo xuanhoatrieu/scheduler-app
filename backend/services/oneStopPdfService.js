@@ -3,6 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { UPLOAD_ROOT } = require('../utils/oneStopHelpers');
 const { escapeHtml } = require('./emailReportService');
+const { resolveFormTemplate } = require('./oneStopFormTemplates');
 
 /**
  * Tạo tệp PDF chuẩn (PDF 1.4 tối giản) hoặc lưu văn bản chứng nhận điện tử kèm mã QR xác thực
@@ -227,10 +228,49 @@ function renderVerificationPageHtml({ request, service, baseUrl = 'https://sched
 </html>`;
 }
 
+function formatViFormalDate(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  if (Number.isNaN(d.getTime())) return 'Thái Nguyên, ngày ... tháng ... năm ...';
+  const vn = new Date(d.getTime() + 7 * 60 * 60 * 1000);
+  const dd = String(vn.getUTCDate()).padStart(2, '0');
+  const mm = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = vn.getUTCFullYear();
+  return `Thái Nguyên, ngày ${dd} tháng ${mm} năm ${yyyy}`;
+}
+
+function normalizeSafeAttachments(request = {}) {
+  const rawList = [];
+  if (Array.isArray(request?.attachments)) rawList.push(...request.attachments);
+  if (Array.isArray(request?.attachmentUrls)) rawList.push(...request.attachmentUrls);
+
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    const url = typeof item === 'string' ? item.trim() : String(item?.url || item?.fileUrl || '').trim();
+    if (!url || seen.has(url)) continue;
+    // Chỉ cho phép đường dẫn tương đối an toàn /uploads/ hoặc data:image/ (chống XSS/SSRF)
+    const isSafe =
+      url.startsWith('/uploads/') ||
+      /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(url);
+    if (!isSafe) continue;
+    seen.add(url);
+    const name =
+      (typeof item === 'object' && item?.name) ||
+      url.split('/').pop() ||
+      `Minh chứng ${out.length + 1}`;
+    const isImage =
+      url.startsWith('data:image/') ||
+      /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(url);
+    out.push({ url, name: String(name), isImage });
+  }
+  return out;
+}
+
 /**
- * Dựng bản Đơn Điện Tử HTML đầy đủ tiếng Việt có dấu, tự động điền thông tin từ hệ thống,
- * nhúng trực tiếp hình ảnh chữ ký điện tử của Sinh viên, GVCN và Ban Chủ nhiệm Khoa (không cần in/scan lại)
- * kèm mã QR xác thực nội bộ /verify/:code.
+ * Dựng bản Đơn Điện Tử HTML chuẩn thể thức hành chính A4 (Nghị định 30/2020/NĐ-CP):
+ * - Khung dùng chung (Quốc hiệu, Tiêu ngữ, Kính gửi, Thông tin SV, Địa danh ngày tháng,
+ *   Chữ ký số đa cấp không viền nét đứt, Phụ lục minh chứng đính kèm, Chân trang QR)
+ * - Kết hợp Template Registry (oneStopFormTemplates.js) cho nội dung đặc thù từng loại đơn.
  */
 function renderSignedApplicationFormHtml({
   request,
@@ -238,13 +278,14 @@ function renderSignedApplicationFormHtml({
   signatures = {},
   baseUrl = 'https://scheduler.tuaf.edu.vn',
 } = {}) {
+  const tpl = resolveFormTemplate({ request, service });
   const verifyUrl = request?.verifyQrCode
     ? `${baseUrl.replace(/\/+$/, '')}/verify/${encodeURIComponent(request.verifyQrCode)}`
     : `${baseUrl.replace(/\/+$/, '')}/onegate`;
   const qrImgUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&data=${encodeURIComponent(
     verifyUrl
   )}`;
-  const fmtDate = (d) =>
+  const fmtDateTime = (d) =>
     d
       ? new Date(d).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
       : '';
@@ -256,16 +297,34 @@ function renderSignedApplicationFormHtml({
       : {};
   const selectedExams = Array.isArray(formData.selectedExams) ? formData.selectedExams : [];
   const schemaFields = Array.isArray(service?.formSchema) ? service.formSchema : [];
-  const labelByKey = new Map();
+  const labelByKey = new Map([
+    ['reason', 'Lý do'],
+    ['reasonDetail', 'Chi tiết lý do'],
+    ['deferredReason', 'Ghi chú / Thông tin đợt hoãn thi'],
+    ['note', 'Ghi chú bổ sung'],
+    ['purpose', 'Mục đích đề nghị'],
+    ['copies', 'Số bản yêu cầu'],
+    ['companyName', 'Cơ quan / Doanh nghiệp liên hệ'],
+  ]);
   for (const f of schemaFields) {
     labelByKey.set(f.name || f.key, f.label || f.name || f.key);
+  }
+
+  // Khi đã có bảng selectedExams chuyên biệt thì ẩn các trường môn học lặp lại
+  const hasExamTable = selectedExams.length > 0;
+  const hiddenKeys = new Set(tpl.hiddenFormKeys || []);
+  if (!hasExamTable) {
+    // Nếu SV nộp đơn cũ không có selectedExams thì vẫn giữ lại courseName/examBatchName để không mất thông tin
+    hiddenKeys.delete('courseName');
+    hiddenKeys.delete('courseCode');
+    hiddenKeys.delete('examBatchName');
+    hiddenKeys.delete('examDate');
   }
 
   const formRowsHtml = Object.entries(formData)
     .filter(
       ([k, val]) =>
-        k !== 'selectedExams' &&
-        k !== 'studentProfile' &&
+        !hiddenKeys.has(k) &&
         val !== undefined &&
         val !== null &&
         typeof val !== 'object' &&
@@ -280,46 +339,83 @@ function renderSignedApplicationFormHtml({
     )
     .join('');
 
-  const selectedExamsTableHtml =
-    selectedExams.length > 0
-      ? `<table class="exam-table">
-          <thead>
-            <tr>
-              <th style="width:36px;">STT</th>
-              <th>Mã HP</th>
-              <th>Tên học phần</th>
-              <th>Đợt thi</th>
-              <th>Ngày / Tiết / Phòng / Lớp HP</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${selectedExams
-              .map((ex, i) => {
-                const detail = [
-                  ex.examDate ? `Ngày ${ex.examDate}` : '',
-                  ex.examPeriod || '',
-                  ex.examRoom ? `Phòng ${ex.examRoom}` : '',
-                  ex.sbd ? `SBD ${ex.sbd}` : '',
-                  ex.examClassName ? `Lớp HP: ${ex.examClassName}` : '',
-                  ex.deferredTerm ? `Hoãn: ${ex.deferredTerm}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' • ');
-                return `<tr>
-                  <td style="text-align:center;">${i + 1}</td>
-                  <td>${escapeHtml(ex.courseCode || '—')}</td>
-                  <td><strong>${escapeHtml(ex.courseName || '')}</strong></td>
-                  <td>${escapeHtml(ex.examBatchName || '—')}</td>
-                  <td>${escapeHtml(detail || '—')}</td>
-                </tr>`;
-              })
-              .join('')}
-          </tbody>
-        </table>`
-      : '';
+  let selectedExamsTableHtml = '';
+  if (hasExamTable) {
+    if (tpl.examTableMode === 'makeup') {
+      selectedExamsTableHtml = `<table class="exam-table">
+        <thead>
+          <tr>
+            <th style="width:36px;text-align:center;">STT</th>
+            <th style="width:92px;">Mã HP</th>
+            <th>Tên học phần</th>
+            <th>Đợt đã hoãn</th>
+            <th>Đợt thi / Lớp HP đăng ký thi ghép</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${selectedExams
+            .map((ex, i) => {
+              const targetDetail = [
+                ex.examBatchName || '',
+                ex.examDate ? `Ngày thi: ${ex.examDate}` : '',
+                ex.examPeriod || '',
+                ex.examClassName ? `Lớp HP: ${ex.examClassName}` : '',
+              ]
+                .filter(Boolean)
+                .join(' • ');
+              const deferredInfo = [ex.deferredTerm || '', ex.deferredReason ? `(${ex.deferredReason})` : '']
+                .filter(Boolean)
+                .join(' ');
+              return `<tr>
+                <td style="text-align:center;">${i + 1}</td>
+                <td>${escapeHtml(ex.courseCode || '—')}</td>
+                <td><strong>${escapeHtml(ex.courseName || '')}</strong></td>
+                <td>${escapeHtml(deferredInfo || 'Đã duyệt hoãn thi')}</td>
+                <td>${escapeHtml(targetDetail || '—')}</td>
+              </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>`;
+    } else {
+      selectedExamsTableHtml = `<table class="exam-table">
+        <thead>
+          <tr>
+            <th style="width:36px;text-align:center;">STT</th>
+            <th style="width:92px;">Mã HP</th>
+            <th>Tên học phần</th>
+            <th>Đợt thi</th>
+            <th>Ngày thi / Tiết / Phòng / SBD</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${selectedExams
+            .map((ex, i) => {
+              const detail = [
+                ex.examDate ? `Ngày ${ex.examDate}` : '',
+                ex.examPeriod || '',
+                ex.examRoom ? `Phòng ${ex.examRoom}` : '',
+                ex.sbd ? `SBD ${ex.sbd}` : '',
+                ex.examClassName ? `Lớp HP: ${ex.examClassName}` : '',
+              ]
+                .filter(Boolean)
+                .join(' • ');
+              return `<tr>
+                <td style="text-align:center;">${i + 1}</td>
+                <td>${escapeHtml(ex.courseCode || '—')}</td>
+                <td><strong>${escapeHtml(ex.courseName || '')}</strong></td>
+                <td>${escapeHtml(ex.examBatchName || '—')}</td>
+                <td>${escapeHtml(detail || '—')}</td>
+              </tr>`;
+            })
+            .join('')}
+        </tbody>
+      </table>`;
+    }
+  }
 
-  const sigImgTag = (src) => {
-    if (!src) return '<div class="sig-empty">Chưa ký</div>';
+  const sigImgTag = (src, fallbackText = 'Chưa ký') => {
+    if (!src) return `<div class="sig-empty">${escapeHtml(fallbackText)}</div>`;
     const safeSrc = String(src).trim();
     if (!safeSrc.startsWith('data:image/') && !safeSrc.startsWith('/uploads/onegate/signatures/')) {
       return '<div class="sig-empty">Đã xác nhận điện tử</div>';
@@ -331,66 +427,162 @@ function renderSignedApplicationFormHtml({
   const needsGvcn = flow.includes('gvcn');
   const needsFaculty = flow.includes('faculty');
 
+  const isDeptResolved = ['completed', 'ready_for_pickup', 'APPROVED', 'READY_FOR_PICKUP'].includes(
+    String(request?.status || '')
+  );
+  const isDeptRejected = String(request?.status || '') === 'rejected';
+  const deptStatusLabel = isDeptResolved
+    ? 'Đã phê duyệt / Xác nhận'
+    : isDeptRejected
+    ? 'Không chấp thuận'
+    : 'Chờ tiếp nhận & phê duyệt';
+  const deptSignerName = request?.assignedStaffName || service?.assigneeName || '';
+  const deptTime = request?.completedAt || request?.updatedAt || null;
+
+  const recipientsHtml = (tpl.recipients || [])
+    .map((line) => `<div>- ${escapeHtml(line)};</div>`)
+    .join('');
+
+  const safeAttachments = normalizeSafeAttachments(request);
+  const attachmentsSectionHtml =
+    safeAttachments.length > 0
+      ? `<div class="appendix">
+          <div class="section">PHỤ LỤC: MINH CHỨNG ĐÍNH KÈM (${safeAttachments.length} tệp)</div>
+          <div class="att-list">
+            ${safeAttachments
+              .map((att, idx) =>
+                att.isImage
+                  ? `<div class="att-item">
+                      <div class="att-caption">Minh chứng ${idx + 1}: ${escapeHtml(att.name)}</div>
+                      <img class="att-img" src="${escapeHtml(att.url)}" alt="${escapeHtml(att.name)}" />
+                    </div>`
+                  : `<div class="att-item">
+                      <div class="att-caption">Tài liệu ${idx + 1}: <a href="${escapeHtml(att.url)}" target="_blank">${escapeHtml(att.name)}</a></div>
+                    </div>`
+              )
+              .join('')}
+          </div>
+        </div>`
+      : '';
+
+  const formalDateStr = formatViFormalDate(request?.submittedAt || request?.studentSignedAt || request?.createdAt);
+
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Đơn điện tử #${escapeHtml(request?.requestCode || '')} — TUAF</title>
+  <title>${escapeHtml(tpl.title)} #${escapeHtml(request?.requestCode || '')} — TUAF</title>
   <style>
-    body { font-family: 'Times New Roman', Times, serif; background: #fff; color: #111827; margin: 0; padding: 28px 36px; line-height: 1.55; }
-    .nation { text-align: center; font-weight: bold; font-size: 14px; text-transform: uppercase; }
-    .motto { text-align: center; font-weight: bold; font-size: 14px; text-decoration: underline; margin-bottom: 18px; }
-    .doc-title { text-align: center; font-weight: bold; font-size: 18px; text-transform: uppercase; margin: 12px 0 4px; color: #14532d; }
-    .doc-code { text-align: center; font-size: 12px; color: #475569; margin-bottom: 18px; font-family: monospace; }
-    .section { font-weight: bold; font-size: 14px; margin: 14px 0 6px; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }
-    table.info { width: 100%; border-collapse: collapse; font-size: 14px; }
-    table.info td { padding: 5px 6px; vertical-align: top; }
-    table.info td.lbl { width: 210px; color: #374151; font-weight: bold; }
-    table.info td.val { color: #0f172a; }
-    table.exam-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
-    table.exam-table th, table.exam-table td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    @page { size: A4; margin: 16mm 18mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Times New Roman', Times, serif;
+      background: #ffffff;
+      color: #111827;
+      margin: 0 auto;
+      max-width: 800px;
+      padding: 26px 34px;
+      font-size: 13.5pt;
+      line-height: 1.5;
+    }
+    .nation { text-align: center; font-weight: bold; font-size: 13pt; text-transform: uppercase; letter-spacing: 0.3px; }
+    .motto { text-align: center; font-weight: bold; font-size: 13.5pt; margin-bottom: 4px; }
+    .motto-line { width: 170px; height: 1px; background: #111827; margin: 0 auto 18px; }
+    .doc-title { text-align: center; font-weight: bold; font-size: 16pt; text-transform: uppercase; margin: 8px 0 4px; color: #111827; }
+    .doc-code { text-align: center; font-size: 10.5pt; color: #475569; margin-bottom: 16px; font-family: Arial, sans-serif; }
+    .recipients { display: flex; gap: 12px; margin: 0 0 14px 24px; font-size: 13pt; }
+    .recipients-lbl { font-weight: bold; font-style: italic; white-space: nowrap; }
+    .recipients-list { flex: 1; font-weight: bold; }
+    .section { font-weight: bold; font-size: 13pt; margin: 12px 0 6px; text-transform: uppercase; color: #111827; }
+    table.info { width: 100%; border-collapse: collapse; font-size: 13pt; }
+    table.info td { padding: 3px 4px; vertical-align: top; }
+    table.info td.lbl { width: 195px; color: #1f2937; font-weight: bold; }
+    table.info td.val { color: #111827; }
+    .intro-para { text-indent: 24px; text-align: justify; margin: 8px 0 10px; font-size: 13pt; }
+    .closing-para { text-indent: 24px; text-align: justify; margin: 12px 0 6px; font-size: 13pt; }
+    .date-line { text-align: right; font-style: italic; font-size: 13pt; margin: 14px 8px 6px 0; }
+    table.exam-table { width: 100%; border-collapse: collapse; margin: 8px 0 10px; font-size: 12pt; }
+    table.exam-table th, table.exam-table td { border: 1px solid #334155; padding: 6px 8px; text-align: left; vertical-align: top; }
     table.exam-table th { background: #f1f5f9; color: #0f172a; font-weight: bold; }
-    .sig-grid { display: flex; justify-content: space-between; gap: 16px; margin-top: 26px; text-align: center; }
-    .sig-col { flex: 1; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 10px 8px; min-height: 145px; }
-    .sig-role { font-weight: bold; font-size: 13px; text-transform: uppercase; margin-bottom: 4px; }
-    .sig-img { max-width: 150px; max-height: 68px; object-fit: contain; display: block; margin: 6px auto; }
-    .sig-empty { height: 64px; display: flex; align-items: center; justify-content: center; color: #94a3b8; font-style: italic; font-size: 12px; }
-    .sig-name { font-weight: bold; font-size: 13px; margin-top: 4px; }
-    .sig-time { font-size: 11px; color: #475569; font-family: sans-serif; }
-    .sig-note { font-size: 11.5px; color: #1e293b; font-style: italic; margin-top: 3px; }
-    .verify-foot { margin-top: 24px; padding-top: 12px; border-top: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 14px; font-family: sans-serif; font-size: 11px; color: #475569; }
+    .sig-grid { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-top: 10px; text-align: center; }
+    .sig-col { flex: 1; padding: 6px 4px; min-height: 140px; }
+    .sig-role { font-weight: bold; font-size: 11.5pt; text-transform: uppercase; line-height: 1.3; }
+    .sig-sub { font-size: 10.5pt; font-style: italic; color: #475569; margin-bottom: 4px; }
+    .sig-img { max-width: 140px; max-height: 62px; object-fit: contain; display: block; margin: 4px auto; }
+    .sig-empty { height: 58px; display: flex; align-items: center; justify-content: center; color: #64748b; font-style: italic; font-size: 10.5pt; }
+    .sig-status-ok { height: 58px; display: flex; align-items: center; justify-content: center; color: #15803d; font-weight: bold; font-size: 11pt; }
+    .sig-status-rej { height: 58px; display: flex; align-items: center; justify-content: center; color: #b91c1c; font-weight: bold; font-size: 11pt; }
+    .sig-name { font-weight: bold; font-size: 12pt; margin-top: 4px; }
+    .sig-time { font-size: 9.5pt; color: #475569; font-family: Arial, sans-serif; margin-top: 2px; }
+    .sig-note { font-size: 10.5pt; color: #1e293b; font-style: italic; margin-top: 3px; }
+    .verify-foot { margin-top: 20px; padding-top: 10px; border-top: 1px solid #cbd5e1; display: flex; align-items: center; justify-content: space-between; gap: 14px; font-family: Arial, sans-serif; font-size: 9.5pt; color: #475569; }
+    .appendix { margin-top: 24px; padding-top: 14px; border-top: 1.5px solid #cbd5e1; page-break-before: always; }
+    .att-list { display: flex; flex-direction: column; gap: 16px; margin-top: 10px; }
+    .att-item { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; text-align: center; page-break-inside: avoid; }
+    .att-caption { font-family: Arial, sans-serif; font-size: 10.5pt; font-weight: bold; color: #334155; margin-bottom: 8px; text-align: left; }
+    .att-img { max-width: 100%; max-height: 520px; object-fit: contain; display: block; margin: 0 auto; border-radius: 4px; }
+    @media print {
+      body { padding: 0; max-width: none; }
+    }
   </style>
 </head>
 <body>
   <div class="nation">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</div>
   <div class="motto">Độc lập - Tự do - Hạnh phúc</div>
+  <div class="motto-line"></div>
 
-  <div class="doc-title">${escapeHtml(request?.serviceName || service?.name || 'ĐƠN ĐỀ NGHỊ GIẢI QUYẾT THỦ TỤC')}</div>
-  <div class="doc-code">Mã hồ sơ: ${escapeHtml(request?.requestCode || '')} • Đơn vị tiếp nhận: ${escapeHtml(request?.assignedDepartment || service?.department || '')}</div>
+  <div class="doc-title">${escapeHtml(tpl.title)}</div>
+  <div class="doc-code">Mã hồ sơ: ${escapeHtml(request?.requestCode || '')} • Đơn vị thụ lý: ${escapeHtml(tpl.deptName)}</div>
 
-  <div class="section">I. Thông tin người làm đơn (Đồng bộ từ hệ thống TUAF)</div>
+  <div class="recipients">
+    <div class="recipients-lbl">Kính gửi:</div>
+    <div class="recipients-list">${recipientsHtml}</div>
+  </div>
+
+  <div class="section">I. Thông tin người làm đơn</div>
   <table class="info">
-    <tr><td class="lbl">Họ và tên:</td><td class="val">${escapeHtml(request?.studentFullName || '')}</td></tr>
-    <tr><td class="lbl">Mã sinh viên:</td><td class="val">${escapeHtml(request?.studentUsername || 'Cựu sinh viên')}${studentProfile.dob ? ` • Ngày sinh: ${escapeHtml(studentProfile.dob)}` : ''}${studentProfile.idCard || request?.nationalId ? ` • CCCD: ${escapeHtml(studentProfile.idCard || request?.nationalId)}` : ''}</td></tr>
-    <tr><td class="lbl">Lớp / Khóa / Hệ ĐT:</td><td class="val">${escapeHtml(request?.studentClass || studentProfile.className || '—')}${studentProfile.cohort ? ` • Khóa ${escapeHtml(studentProfile.cohort)}` : ''}${studentProfile.educationSystem ? ` • ${escapeHtml(studentProfile.educationSystem)}` : ''}</td></tr>
-    <tr><td class="lbl">Ngành / Khoa:</td><td class="val">${escapeHtml(studentProfile.majorName || '—')}${request?.studentFaculty || studentProfile.facultyName ? ` • ${escapeHtml(request?.studentFaculty || studentProfile.facultyName)}` : ''}</td></tr>
-    <tr><td class="lbl">Số điện thoại / Email trường:</td><td class="val">${escapeHtml(request?.studentPhone || '—')} • ${escapeHtml(request?.studentEmail || studentProfile.schoolEmail || '—')}</td></tr>
+    <tr><td class="lbl">Họ và tên sinh viên:</td><td class="val"><strong>${escapeHtml(request?.studentFullName || '')}</strong></td></tr>
+    <tr><td class="lbl">Mã sinh viên:</td><td class="val">${escapeHtml(request?.studentUsername || 'Cựu sinh viên')}${studentProfile.dob ? ` &nbsp;•&nbsp; Ngày sinh: ${escapeHtml(studentProfile.dob)}` : ''}${studentProfile.idCard || request?.nationalId ? ` &nbsp;•&nbsp; CCCD: ${escapeHtml(studentProfile.idCard || request?.nationalId)}` : ''}</td></tr>
+    <tr><td class="lbl">Lớp / Khóa / Hệ ĐT:</td><td class="val">${escapeHtml(request?.studentClass || studentProfile.className || '—')}${studentProfile.cohort ? ` &nbsp;•&nbsp; Khóa ${escapeHtml(studentProfile.cohort)}` : ''}${studentProfile.educationSystem ? ` &nbsp;•&nbsp; ${escapeHtml(studentProfile.educationSystem)}` : ''}</td></tr>
+    <tr><td class="lbl">Ngành / Khoa:</td><td class="val">${escapeHtml(studentProfile.majorName || '—')}${request?.studentFaculty || studentProfile.facultyName ? ` &nbsp;•&nbsp; ${escapeHtml(request?.studentFaculty || studentProfile.facultyName)}` : ''}</td></tr>
+    <tr><td class="lbl">Số điện thoại / Email:</td><td class="val">${escapeHtml(request?.studentPhone || '—')} &nbsp;•&nbsp; ${escapeHtml(request?.studentEmail || studentProfile.schoolEmail || '—')}</td></tr>
   </table>
 
   <div class="section">II. Nội dung đề nghị</div>
-  <table class="info">
-    ${formRowsHtml || '<tr><td colspan="2">Đề nghị giải quyết theo quy định của Nhà trường.</td></tr>'}
-  </table>
+  <p class="intro-para">${escapeHtml(tpl.introParagraph)}</p>
   ${selectedExamsTableHtml}
+  ${formRowsHtml ? `<table class="info">${formRowsHtml}</table>` : ''}
+  <p class="closing-para">${escapeHtml(tpl.closingCommitment)}</p>
+
+  <div class="date-line">${escapeHtml(formalDateStr)}</div>
 
   <div class="sig-grid">
+    ${
+      tpl.showDepartmentApproval
+        ? `<div class="sig-col">
+            <div class="sig-role">${escapeHtml(tpl.departmentApprovalLabel || tpl.deptName)}</div>
+            <div class="sig-sub">(Xác nhận giải quyết)</div>
+            ${
+              isDeptResolved
+                ? `<div class="sig-status-ok">✓ ${escapeHtml(deptStatusLabel)}</div>`
+                : isDeptRejected
+                ? `<div class="sig-status-rej">✕ ${escapeHtml(deptStatusLabel)}</div>`
+                : `<div class="sig-empty">${escapeHtml(deptStatusLabel)}</div>`
+            }
+            ${isDeptResolved && deptSignerName ? `<div class="sig-name">${escapeHtml(deptSignerName)}</div>` : ''}
+            ${isDeptResolved && deptTime ? `<div class="sig-time">${escapeHtml(fmtDateTime(deptTime))}</div>` : ''}
+            ${request?.staffNote ? `<div class="sig-note">"${escapeHtml(request.staffNote)}"</div>` : ''}
+          </div>`
+        : ''
+    }
     ${
       needsFaculty
         ? `<div class="sig-col">
             <div class="sig-role">Ban Chủ nhiệm Khoa</div>
-            ${sigImgTag(signatures.faculty || request?.facultySignatureUrl)}
+            <div class="sig-sub">(Ký, ghi rõ họ tên)</div>
+            ${sigImgTag(signatures.faculty || request?.facultySignatureUrl, 'Chờ ký duyệt')}
             <div class="sig-name">${escapeHtml(request?.facultySignedBy || '')}</div>
-            ${request?.facultySignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.facultySignedAt))}</div>` : ''}
+            ${request?.facultySignedAt ? `<div class="sig-time">${escapeHtml(fmtDateTime(request.facultySignedAt))}</div>` : ''}
             ${request?.facultyNote ? `<div class="sig-note">"${escapeHtml(request.facultyNote)}"</div>` : ''}
           </div>`
         : ''
@@ -399,18 +591,20 @@ function renderSignedApplicationFormHtml({
       needsGvcn
         ? `<div class="sig-col">
             <div class="sig-role">Giáo viên Chủ nhiệm</div>
-            ${sigImgTag(signatures.gvcn || request?.gvcnSignatureUrl)}
+            <div class="sig-sub">(Ký, ghi rõ họ tên)</div>
+            ${sigImgTag(signatures.gvcn || request?.gvcnSignatureUrl, 'Chờ ký duyệt')}
             <div class="sig-name">${escapeHtml(request?.gvcnSignedBy || request?.homeroomNotedBy || '')}</div>
-            ${request?.gvcnSignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.gvcnSignedAt))}</div>` : ''}
+            ${request?.gvcnSignedAt ? `<div class="sig-time">${escapeHtml(fmtDateTime(request.gvcnSignedAt))}</div>` : ''}
             ${request?.homeroomNote ? `<div class="sig-note">"${escapeHtml(request.homeroomNote)}"</div>` : ''}
           </div>`
         : ''
     }
     <div class="sig-col">
       <div class="sig-role">Người làm đơn</div>
-      ${sigImgTag(signatures.student || request?.studentSignatureUrl)}
+      <div class="sig-sub">(Ký, ghi rõ họ tên)</div>
+      ${sigImgTag(signatures.student || request?.studentSignatureUrl, 'Chưa ký')}
       <div class="sig-name">${escapeHtml(request?.studentFullName || '')}</div>
-      ${request?.studentSignedAt ? `<div class="sig-time">Ký lúc: ${escapeHtml(fmtDate(request.studentSignedAt))}</div>` : ''}
+      ${request?.studentSignedAt ? `<div class="sig-time">${escapeHtml(fmtDateTime(request.studentSignedAt))}</div>` : ''}
     </div>
   </div>
 
@@ -419,8 +613,10 @@ function renderSignedApplicationFormHtml({
       <strong>Xác thực điện tử nội bộ TUAF:</strong> Chữ ký được gắn trực tiếp theo tài khoản định danh đã đăng nhập.<br/>
       Mã xác thực: <code>${escapeHtml(request?.verifyQrCode || request?.requestCode || '')}</code> • Kiểm tra tại: ${escapeHtml(verifyUrl)}
     </div>
-    <img src="${escapeHtml(qrImgUrl)}" width="76" height="76" alt="QR" />
+    <img src="${escapeHtml(qrImgUrl)}" width="72" height="72" alt="QR" />
   </div>
+
+  ${attachmentsSectionHtml}
 </body>
 </html>`;
 }

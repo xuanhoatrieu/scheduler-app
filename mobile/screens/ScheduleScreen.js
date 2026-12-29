@@ -470,21 +470,6 @@ export default function ScheduleScreen({ user }) {
         <ExamsScreen user={user} />
       ) : (
         <>
-          {/* Header */}
-          <View style={styles.header}>
-            <View>
-              <Text style={styles.headerTitle}>Lịch Học</Text>
-              <Text style={styles.headerSubtitle}>{currentSem.label}</Text>
-            </View>
-            <TouchableOpacity style={styles.syncBtn} onPress={onRefresh} disabled={refreshing}>
-              {refreshing ? (
-                <ActivityIndicator size="small" color={Colors.textOnPrimary} />
-              ) : (
-                <Ionicons name="sync-outline" size={18} color={Colors.textOnPrimary} />
-              )}
-            </TouchableOpacity>
-          </View>
-
       {/* Semester Picker */}
       <View style={styles.semPickerContainer}>
         <ScrollView

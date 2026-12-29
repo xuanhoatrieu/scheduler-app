@@ -257,37 +257,17 @@ export default function ExamsScreen({ user }) {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
+      <View style={styles.container}>
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={Colors.primary} />
-          <Text style={styles.loadingText}>Đang tải lịch thi từ CSDL...</Text>
+          <Text style={styles.loadingText}>Đang tải lịch thi...</Text>
         </View>
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.headerTitle}>Lịch Thi</Text>
-          <Text style={styles.headerSubtitle}>{currentSem.label} • Xếp lịch đào tạo</Text>
-        </View>
-        <TouchableOpacity
-          style={styles.syncBtn}
-          onPress={onRefresh}
-          disabled={refreshing}
-          activeOpacity={0.7}
-        >
-          {refreshing ? (
-            <ActivityIndicator size="small" color={Colors.textOnPrimary} />
-          ) : (
-            <Ionicons name="sync-outline" size={18} color={Colors.textOnPrimary} />
-          )}
-        </TouchableOpacity>
-      </View>
-
+    <View style={styles.container}>
       {/* Semester Picker */}
       <View style={styles.semPickerWrap}>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.semScroll}>
@@ -603,7 +583,7 @@ export default function ExamsScreen({ user }) {
           </View>
         }
       />
-    </SafeAreaView>
+    </View>
   );
 }
 

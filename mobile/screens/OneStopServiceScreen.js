@@ -45,11 +45,11 @@ const STATUS_META = {
 };
 
 const DELIVERY_LABELS = {
-  digital_pdf: '📄 Bản điện tử PDF có QR xác thực (Nhận ngay trên App)',
-  digital: '📄 Bản điện tử PDF có QR xác thực (Nhận ngay trên App)',
-  office_pickup: '🏢 Nhận bản giấy trực tiếp',
-  physical_pickup: '🏢 Nhận bản giấy trực tiếp',
-  postal_delivery: '📮 Gửi thư bảo đảm qua Bưu điện về tận nhà',
+  digital_pdf: 'Nhận bản điện tử trên App',
+  digital: 'Nhận bản điện tử trên App',
+  office_pickup: 'Nhận bản giấy trực tiếp',
+  physical_pickup: 'Nhận bản giấy trực tiếp',
+  postal_delivery: 'Chuyển phát qua Bưu điện',
 };
 
 const normalizeDeliveryKey = (key) => {
@@ -61,6 +61,17 @@ const normalizeDeliveryKey = (key) => {
 // Ảnh biên lai mẫu 1x1 PNG hợp lệ khi SV xác nhận đã chuyển khoản trực tuyến kèm mã giao dịch
 const DEFAULT_RECEIPT_PLACEHOLDER_B64 =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+const DEPT_LABELS = {
+  DAO_TAO: 'Phòng Đào tạo',
+  CTSV: 'Phòng Công tác HSSV',
+  CTHSSV: 'Phòng Công tác HSSV',
+  KH_TC: 'Phòng Kế hoạch - Tài chính',
+  KHAO_THI: 'Phòng Khảo thí',
+  KTX: 'Ban Quản lý Ký túc xá',
+  TT_CNTT: 'Trung tâm CNTT & Thư viện',
+};
+const formatDeptName = (dept) => DEPT_LABELS[String(dept || '').toUpperCase()] || dept || '';
 
 export default function OneStopServiceScreen({ user, route, navigation }) {
   const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'my_requests'
@@ -387,24 +398,6 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      {/* HEADER */}
-      <View style={styles.header}>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.headerBadge}>TUAF ONE-STOP SERVICE</Text>
-          <Text style={styles.headerTitle}>Dịch Vụ Một Cửa Số</Text>
-          <Text style={styles.headerSub}>
-            Xin giấy xác nhận, bảng điểm, KTX & theo dõi tiến độ SLA trực tuyến
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={styles.alumniWebBtn}
-          onPress={() => openExternalUrl('/onegate')}
-        >
-          <Ionicons name="globe-outline" size={16} color="#166534" />
-          <Text style={styles.alumniWebBtnTxt}>Cổng Web</Text>
-        </TouchableOpacity>
-      </View>
-
       {/* SWITCH TABS */}
       <View style={styles.tabRow}>
         <TouchableOpacity
@@ -468,13 +461,11 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                   color={mySignature ? '#166534' : '#b45309'}
                 />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.infoBannerTxt, { fontWeight: '800', color: mySignature ? '#166534' : '#92400e' }]}>
-                    {mySignature ? 'Đã lưu chữ ký điện tử gắn định danh tài khoản' : 'Chưa tạo chữ ký điện tử cá nhân'}
+                  <Text style={[styles.infoBannerTxt, { fontWeight: '700', color: mySignature ? '#166534' : '#92400e' }]}>
+                    {mySignature ? 'Đã có chữ ký điện tử' : 'Chưa có chữ ký điện tử'}
                   </Text>
                   <Text style={[styles.infoBannerTxt, { fontSize: 11.5, marginTop: 2 }]}>
-                    {mySignature
-                      ? 'Chữ ký sẽ tự động gắn sẵn vào đơn Một cửa (chạm để cập nhật lại).'
-                      : 'Chạm để vẽ tay hoặc tải ảnh chữ ký — không cần in đơn và scan lại.'}
+                    {mySignature ? 'Chạm để thay đổi chữ ký.' : 'Chạm để tạo chữ ký cho đơn.'}
                   </Text>
                 </View>
                 <Ionicons name="chevron-forward" size={18} color="#64748b" />
@@ -575,13 +566,6 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                 );
               })()}
 
-              <View style={styles.infoBanner}>
-                <Ionicons name="shield-checkmark" size={20} color="#166534" />
-                <Text style={styles.infoBannerTxt}>
-                  Cam kết xử lý đúng hạn SLA (giờ hành chính T2–T6). Mọi văn bản điện tử đều có mã QR xác thực pháp lý chống giả mạo.
-                </Text>
-              </View>
-
               {/* THẺ THỦ TỤC 2 TAB: XIN HOÃN THI & ĐĂNG KÝ THI GHÉP (PHÒNG ĐÀO TẠO) */}
               {(deferService || makeupService) && (
                 <View style={[styles.serviceCard, { borderColor: '#86efac', borderWidth: 1.5 }]}>
@@ -595,28 +579,25 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.serviceName}>Xin hoãn thi &amp; Đăng ký thi ghép</Text>
-                      <Text style={styles.serviceDept}>🏢 Phòng Đào tạo • Ký duyệt: SV → GVCN → BCN Khoa → P. Đào tạo</Text>
+                      <Text style={styles.serviceDept}>Phòng Đào tạo</Text>
                     </View>
                     <Ionicons name="chevron-forward" size={20} color="#94a3b8" />
                   </TouchableOpacity>
-                  <Text style={styles.serviceDesc}>
-                    Chọn một hoặc nhiều học phần xin hoãn thi theo lịch hoặc đăng ký thi ghép vào các đợt thi sắp mở.
-                  </Text>
                   <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
                     <TouchableOpacity
                       style={{ flex: 1, backgroundColor: '#f0fdf4', borderWidth: 1, borderColor: '#86efac', borderRadius: 10, paddingVertical: 9, alignItems: 'center' }}
                       onPress={() => openExamModal('defer')}
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#166534' }}>
-                        📝 Xin hoãn thi
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#166534' }}>
+                        Xin hoãn thi
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={{ flex: 1, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#93c5fd', borderRadius: 10, paddingVertical: 9, alignItems: 'center' }}
                       onPress={() => openExamModal('makeup')}
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1d4ed8' }}>
-                        📅 Đăng ký thi ghép
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#1d4ed8' }}>
+                        Đăng ký thi ghép
                         {(examContext?.deferredCourses?.length || 0) > 0 ? ` (${examContext.deferredCourses.length})` : ''}
                       </Text>
                     </TouchableOpacity>
@@ -637,21 +618,21 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                     </View>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.serviceName}>{srv.name}</Text>
-                      <Text style={styles.serviceDept}>🏢 {srv.department}</Text>
+                      <Text style={styles.serviceDept}>{formatDeptName(srv.department)}</Text>
                     </View>
                     <Ionicons name="chevron-forward" size={20} color="#94a3b8" />
                   </View>
 
-                  {srv.description ? (
+                  {srv.description && srv.code !== 'BAN_SAO_BANG_TN' && srv.code !== 'BANG_DIEM_QR' ? (
                     <Text style={styles.serviceDesc} numberOfLines={2}>
                       {srv.description}
                     </Text>
                   ) : null}
 
                   <View style={styles.serviceBadgeRow}>
-                    <View style={[styles.pillBadge, { backgroundColor: '#dcfce7' }]}>
-                      <Text style={[styles.pillBadgeTxt, { color: '#166534' }]}>
-                        ⏱️ Cam kết SLA: {srv.slaHours}h làm việc
+                    <View style={[styles.pillBadge, { backgroundColor: '#f1f5f9' }]}>
+                      <Text style={[styles.pillBadgeTxt, { color: '#475569' }]}>
+                        {srv.slaHours}h làm việc
                       </Text>
                     </View>
                     <View
@@ -667,8 +648,8 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                         ]}
                       >
                         {srv.isPaid
-                          ? `💳 Lệ phí: ${Number(srv.feeAmount || 0).toLocaleString('vi-VN')}đ`
-                          : '✨ Miễn phí'}
+                          ? `Lệ phí: ${Number(srv.feeAmount || 0).toLocaleString('vi-VN')}đ`
+                          : 'Miễn phí'}
                       </Text>
                     </View>
                   </View>
@@ -703,7 +684,7 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
 
                   <Text style={styles.requestServiceName}>{reqItem.serviceName}</Text>
                   <Text style={styles.requestMetaTxt}>
-                    Đơn vị thụ lý: {reqItem.assignedDepartment}
+                    Đơn vị thụ lý: {formatDeptName(reqItem.assignedDepartment)}
                   </Text>
                   <Text
                     style={[
@@ -717,7 +698,7 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                       },
                     ]}
                   >
-                    ⏱️ Tiến độ SLA: {reqItem.slaStatus?.remainingText || 'Đang tính'}
+                    Thời hạn: {reqItem.slaStatus?.remainingText || 'Đang xử lý'}
                   </Text>
                 </TouchableOpacity>
               );
@@ -747,9 +728,7 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
             <ScrollView style={{ maxHeight: 520 }} showsVerticalScrollIndicator={false}>
               {/* Auto-fill Student Identity — đầy đủ thông tin từ CSDL TUAF */}
               <View style={styles.autoFillCard}>
-                <Text style={styles.autoFillTitle}>
-                  👤 Thông tin Sinh viên (Đồng bộ từ hồ sơ trường)
-                </Text>
+                <Text style={styles.autoFillTitle}>Thông tin sinh viên</Text>
                 <Text style={styles.autoFillLine}>
                   Họ và tên: <Text style={{ fontWeight: '700' }}>{dbContact.fullName || user?.fullName || user?.name}</Text>
                   {dbContact.dob ? ` • NS: ${dbContact.dob}` : ''}
@@ -773,16 +752,16 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                 ) : null}
               </View>
 
-              <Text style={styles.inputLabel}>Số điện thoại liên hệ nhận thông báo *</Text>
+              <Text style={styles.inputLabel}>Số điện thoại *</Text>
               <TextInput
                 style={styles.textInput}
                 value={studentPhone}
                 onChangeText={setStudentPhone}
-                placeholder="Nhập số điện thoại của bạn..."
+                placeholder="Nhập số điện thoại..."
                 keyboardType="phone-pad"
               />
 
-              <Text style={styles.inputLabel}>Email trường (LMS / nhận thông báo &amp; bản điện tử) *</Text>
+              <Text style={styles.inputLabel}>Email *</Text>
               <TextInput
                 style={styles.textInput}
                 value={studentEmail}
@@ -1020,7 +999,7 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                   👤 Cán bộ phụ trách: {detailRequest.assignedStaffName || 'Bộ phận Một cửa'}
                 </Text>
                 <Text style={styles.detailMetaLine}>
-                  ⏱️ Cam kết SLA: {detailRequest.slaStatus?.remainingText || '—'}
+                  Thời hạn: {detailRequest.slaStatus?.remainingText || '—'}
                 </Text>
                 {normalizeDeliveryKey(detailRequest.deliveryMethod) === 'office_pickup' &&
                   Boolean(

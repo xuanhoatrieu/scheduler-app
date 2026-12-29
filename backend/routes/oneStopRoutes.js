@@ -2738,6 +2738,27 @@ router.patch('/staff/requests/:id/process', staffOrAdminGuard, async (req, res) 
       requestRow.completedAt = new Date();
     }
 
+    if (['completed', 'ready_for_pickup', 'rejected'].includes(targetStatus)) {
+      if (req.staffActor?.fullName) {
+        requestRow.assignedStaffName = req.staffActor.fullName;
+      }
+      try {
+        const studentSig = requestRow.studentUserId
+          ? await UserSignature.findOne({ where: { userId: requestRow.studentUserId, isActive: true } })
+          : null;
+        const formArtifact = saveSignedApplicationForm({
+          request: requestRow,
+          service: requestRow.service,
+          signatures: {
+            student: studentSig?.signatureDataUri || requestRow.studentSignatureUrl,
+            gvcn: requestRow.gvcnSignatureUrl,
+            faculty: requestRow.facultySignatureUrl,
+          },
+        });
+        requestRow.signedFormPdfUrl = formArtifact.fileUrl;
+      } catch (_e) {}
+    }
+
     await requestRow.save();
 
     await ServiceRequestLog.create({

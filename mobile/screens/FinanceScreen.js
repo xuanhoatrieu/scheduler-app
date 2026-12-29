@@ -1,15 +1,13 @@
-import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import FinanceBreakdown from '../components/FinanceBreakdown';
 import { getFinanceAll, syncHistory } from '../services/api';
 import { Colors } from '../theme/colors';
@@ -19,7 +17,6 @@ export default function FinanceScreen({ user }) {
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [syncing, setSyncing] = useState(false);
 
   const loadData = async () => {
     try {
@@ -41,27 +38,17 @@ export default function FinanceScreen({ user }) {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  };
-
-  const handleSyncHistory = async () => {
-    setSyncing(true);
     try {
-      const res = await syncHistory();
-      if (res.success) {
-        await loadData();
-      }
-    } catch (err) {
-      console.warn('Sync finance failed:', err);
+      await syncHistory().catch(() => null);
+      await loadData();
     } finally {
-      setSyncing(false);
+      setRefreshing(false);
     }
   };
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top']}>
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={Colors.primary} />
           <Text style={styles.loadingText}>Đang tải thông tin học phí...</Text>
@@ -71,28 +58,7 @@ export default function FinanceScreen({ user }) {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>Học Phí</Text>
-          <Text style={styles.headerSubtitle}>Tài chính, miễn giảm & hoàn trả</Text>
-        </View>
-
-        <TouchableOpacity
-          style={[styles.syncBtn, syncing && { opacity: 0.6 }]}
-          onPress={handleSyncHistory}
-          disabled={syncing}
-        >
-          <Ionicons
-            name="sync-outline"
-            size={18}
-            color="#fff"
-            style={syncing ? styles.spinIcon : null}
-          />
-          <Text style={styles.syncBtnText}>{syncing ? 'Đang đồng bộ...' : 'Cập nhật'}</Text>
-        </TouchableOpacity>
-      </View>
-
+    <SafeAreaView style={styles.container} edges={['top']}>
       <ScrollView
         contentContainerStyle={{ padding: 16, paddingBottom: 40 }}
         refreshControl={

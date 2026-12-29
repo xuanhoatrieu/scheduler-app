@@ -440,13 +440,13 @@ export default function ExamOneStopModal({
               <View style={styles.flowBanner}>
                 <Ionicons name="git-branch-outline" size={16} color="#166534" />
                 <Text style={styles.flowTxt}>
-                  Quy trình duyệt: <Text style={{ fontWeight: '800' }}>SV ký → GVCN → BCN Khoa → Phòng Đào tạo</Text> (tự động gửi thông báo App &amp; Email ở từng cấp).
+                  Quy trình: <Text style={{ fontWeight: '700' }}>SV → GVCN → BCN Khoa → Phòng Đào tạo</Text>
                 </Text>
               </View>
 
               {/* HỒ SƠ SINH VIÊN ĐẦY ĐỦ */}
               <View style={styles.profileCard}>
-                <Text style={styles.profileTitle}>Thông tin Sinh viên (đồng bộ từ hệ thống)</Text>
+                <Text style={styles.profileTitle}>Thông tin sinh viên</Text>
                 <Text style={styles.profileLine}>
                   Họ tên: <Text style={styles.bold}>{studentProfile?.fullName || user?.fullName || ''}</Text>
                   {studentProfile?.dob ? ` • NS: ${studentProfile.dob}` : ''}
@@ -471,7 +471,7 @@ export default function ExamOneStopModal({
 
                 <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.miniLbl}>SĐT liên hệ *</Text>
+                    <Text style={styles.miniLbl}>Số điện thoại *</Text>
                     <TextInput
                       style={styles.input}
                       value={phone}
@@ -481,7 +481,7 @@ export default function ExamOneStopModal({
                     />
                   </View>
                   <View style={{ flex: 1.3 }}>
-                    <Text style={styles.miniLbl}>Email trường *</Text>
+                    <Text style={styles.miniLbl}>Email *</Text>
                     <TextInput
                       style={styles.input}
                       value={email}
@@ -652,8 +652,7 @@ export default function ExamOneStopModal({
                   <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, padding: 10, marginBottom: 12 }}>
                     <Ionicons name="time-outline" size={16} color="#b45309" style={{ marginTop: 1 }} />
                     <Text style={{ flex: 1, fontSize: 12, color: '#92400e', lineHeight: 17 }}>
-                      <Text style={{ fontWeight: '800' }}>Lưu ý nộp sớm: </Text>
-                      Vui lòng nộp đơn đăng ký thi ghép <Text style={{ fontWeight: '800' }}>trước kỳ thi 2–3 tuần</Text> để GVCN, BCN Khoa kịp phê duyệt và Phòng Đào tạo lập kế hoạch, danh sách thi gửi các đơn vị liên quan.
+                      Nên nộp đơn <Text style={{ fontWeight: '700' }}>trước kỳ thi 2–3 tuần</Text> để Phòng Đào tạo kịp lập kế hoạch và danh sách thi.
                     </Text>
                   </View>
 

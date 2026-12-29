@@ -1,4 +1,5 @@
 const ServiceCatalog = require('../models/ServiceCatalog');
+const ServiceRequest = require('../models/ServiceRequest');
 
 const DEFAULT_BANK_INFO = {
   bankId: '970405',
@@ -63,8 +64,7 @@ const INITIAL_SERVICES = [
     name: 'Đơn đăng ký thi ghép / thi bổ sung',
     department: 'DAO_TAO',
     icon: 'calendar-outline',
-    description:
-      'Đăng ký dự thi ghép cùng các đợt thi sắp tới dành cho sinh viên đã được duyệt hoãn thi học phần (hỗ trợ chọn nhiều môn trên 1 đơn). Quy trình ký duyệt: SV → GVCN → BCN Khoa → Phòng Đào tạo.',
+    description: 'Đăng ký dự thi ghép cho các học phần đã được duyệt hoãn thi.',
     displayOrder: 3,
     slaHours: 48,
     assigneeName: 'Chuyên viên Phòng Đào tạo',
@@ -176,11 +176,10 @@ const INITIAL_SERVICES = [
   },
   {
     code: 'BAN_SAO_BANG_TN',
-    name: 'Cấp bản sao Bằng tốt nghiệp / Bảng điểm từ sổ gốc (Cho SV & Cựu SV)',
+    name: 'Cấp bản sao Bằng tốt nghiệp / Bảng điểm từ sổ gốc',
     department: 'DAO_TAO',
     icon: 'school-outline',
-    description:
-      'Cấp bản sao văn bằng tốt nghiệp đại học/sau đại học từ sổ gốc theo Thông tư 21/2019/TT-BGDĐT. Hỗ trợ nhận trực tiếp hoặc gửi chuyển phát nhanh Bưu điện về tận nhà.',
+    description: '',
     displayOrder: 4,
     slaHours: 72,
     assigneeName: 'Chuyên viên Quản lý Văn bằng - P. Đào tạo',
@@ -211,46 +210,11 @@ const INITIAL_SERVICES = [
 
   // ================= GIAI ĐOẠN 2: MỞ RỘNG CUỐN CHIẾU (isActive = false mặc định) =================
   {
-    code: 'BANG_DIEM_QR',
-    name: 'Cấp bảng điểm học tập tích lũy (Bản điện tử QR / Bản giấy dấu đỏ)',
-    department: 'DAO_TAO',
-    icon: 'stats-chart-outline',
-    description:
-      'Cấp bảng điểm học tập toàn khóa hoặc theo học kỳ phục vụ xét học bổng, du học, xin việc.',
-    displayOrder: 5,
-    slaHours: 48,
-    assigneeName: 'Chuyên viên Phòng Đào tạo',
-    assigneeEmail: 'phongdaotao@tuaf.edu.vn',
-    leaderName: 'Trưởng phòng Đào tạo',
-    leaderEmail: 'truongphong.daotao@tuaf.edu.vn',
-    isPaid: true,
-    feeAmount: 20000,
-    postalFeeAmount: 30000,
-    bankAccountInfo: DEFAULT_BANK_INFO,
-    deliveryOptions: ['digital_pdf', 'office_pickup', 'postal_delivery'],
-    pickupLocation: 'Phòng Đào tạo (Tầng 1 - Nhà Trung tâm)',
-    formSchema: [
-      {
-        name: 'semesterScope',
-        key: 'semesterScope',
-        label: 'Phạm vi bảng điểm',
-        type: 'select',
-        required: true,
-        options: ['Toàn khóa học đến hiện tại', 'Năm học gần nhất', 'Học kỳ gần nhất'],
-      },
-    ],
-    requiresAttachment: 'none',
-    attachmentGuide: '',
-    allowAlumni: true,
-    isActive: false,
-  },
-  {
     code: 'DON_HOAN_THI',
     name: 'Đơn xin hoãn thi kết thúc học phần',
     department: 'DAO_TAO',
     icon: 'calendar-clear-outline',
-    description:
-      'Xin hoãn thi một hoặc nhiều học phần có lịch thi sắp tới vì lý do ốm đau, trùng lịch hoặc sự việc đột xuất có minh chứng. Quy trình ký duyệt: SV → GVCN → BCN Khoa → Phòng Đào tạo.',
+    description: 'Xin hoãn thi các học phần có lịch thi sắp tới.',
     displayOrder: 2,
     slaHours: 48,
     assigneeName: 'Chuyên viên Phòng Đào tạo',
@@ -500,14 +464,33 @@ async function seedInitialServices() {
               row.approvalFlow = ['student', 'gvcn', 'faculty'];
               changed = true;
             }
-            if (!row.isActive) {
-              row.isActive = true;
-              changed = true;
-            }
             if (row.code === 'DON_HOAN_THI' && row.requiresAttachment === 'required') {
               row.requiresAttachment = 'optional';
               changed = true;
             }
+          }
+        }
+        // Gỡ dịch vụ BANG_DIEM_QR (trường không cấp bảng điểm QR) nếu chưa có hồ sơ nào tham chiếu; nếu đã có hồ sơ thì tắt hẳn
+        if (row.code === 'BANG_DIEM_QR') {
+          const refCount = await ServiceRequest.count({ where: { serviceId: row.id } }).catch(() => 1);
+          if (refCount === 0) {
+            await row.destroy();
+            continue;
+          }
+          if (row.isActive) {
+            row.isActive = false;
+            changed = true;
+          }
+        }
+        // Gọn mô tả thừa trên bản ghi DB cũ (Bản sao văn bằng / Bảng điểm)
+        if (row.code === 'BAN_SAO_BANG_TN') {
+          if (String(row.description || '').includes('Thông tư 21/2019') || String(row.description || '').includes('Cấp bản sao văn bằng')) {
+            row.description = '';
+            changed = true;
+          }
+          if (String(row.name || '').includes('(Cho SV & Cựu SV)')) {
+            row.name = 'Cấp bản sao Bằng tốt nghiệp / Bảng điểm từ sổ gốc';
+            changed = true;
           }
         }
         if (changed) {

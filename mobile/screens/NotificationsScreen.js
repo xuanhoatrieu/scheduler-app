@@ -270,11 +270,8 @@ export default function NotificationsScreen({ user, route }) {
 
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header & Segmented Tab Controls */}
+      {/* Segmented Tab Controls */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Thông Báo</Text>
-        <Text style={styles.headerSubtitle}>Cập nhật lịch học & tin tức Nhà trường</Text>
-
         <View style={styles.segmentedContainer}>
           <TouchableOpacity
             style={[styles.segmentBtn, activeTab === 'personal' && styles.segmentBtnActive]}
@@ -514,7 +511,7 @@ export default function NotificationsScreen({ user, route }) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: Colors.background },
   header: {
-    paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12,
+    paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10,
     backgroundColor: Colors.surface,
     borderBottomWidth: 1, borderBottomColor: Colors.borderLight,
   },

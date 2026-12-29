@@ -158,12 +158,13 @@ test('OneStop PDF & Verification: Tạo PDF hợp lệ và chống XSS trên tra
   assert.ok(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
 });
 
-test('OneStop Seeder: Chứa đủ 11 thủ tục (6 mở sẵn gồm Xin hoãn thi & Đăng ký thi ghép thuộc Phòng Đào tạo 3 cấp duyệt)', () => {
-  assert.equal(INITIAL_SERVICES.length, 11);
+test('OneStop Seeder: Chứa đủ 10 thủ tục (không có BANG_DIEM_QR; Xin hoãn thi & Đăng ký thi ghép thuộc Phòng Đào tạo 3 cấp duyệt)', () => {
+  assert.equal(INITIAL_SERVICES.length, 10);
+  assert.equal(INITIAL_SERVICES.find((s) => s.code === 'BANG_DIEM_QR'), undefined);
   const activePhase1 = INITIAL_SERVICES.filter((s) => s.isActive);
   const inactivePhase2 = INITIAL_SERVICES.filter((s) => !s.isActive);
   assert.equal(activePhase1.length, 6);
-  assert.equal(inactivePhase2.length, 5);
+  assert.equal(inactivePhase2.length, 4);
 
   const deferSrv = INITIAL_SERVICES.find((s) => s.code === 'DON_HOAN_THI');
   const makeupSrv = INITIAL_SERVICES.find((s) => s.code === 'DANG_KY_THI_GHEP');

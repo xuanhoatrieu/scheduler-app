@@ -141,13 +141,13 @@
       for (const reqItem of currentRequests) {
         const isOverdue = Boolean(reqItem.isOverdue || reqItem.slaStatus?.isOverdue);
         const slaColor = isOverdue
-          ? '#f87171'
+          ? '#dc2626'
           : reqItem.slaStatus?.isNearDue
-          ? '#fbbf24'
-          : '#4ade80';
+          ? '#b45309'
+          : '#15803d';
 
         const tr = el('tr', {}, [
-          el('td', { className: 'code-font', style: 'font-weight:700;color:#60a5fa;', text: reqItem.requestCode }),
+          el('td', { className: 'code-font', style: 'font-weight:700;color:#0284c7;', text: reqItem.requestCode }),
           el('td', {}, [
             el('div', { style: 'font-weight:600;color:var(--text-primary);', text: reqItem.studentFullName }),
             el('div', {
@@ -161,8 +161,8 @@
           ]),
           el('td', {}, [
             el('span', {
-              className: 'badge',
-              style: 'background:rgba(59,130,246,0.18);color:#93c5fd;padding:4px 10px;border-radius:999px;font-size:12px;',
+              className: 'badge badge-reserve',
+              style: 'padding:3px 9px;font-size:11.5px;',
               text: STATUS_LABELS[reqItem.status] || reqItem.status,
             }),
           ]),
@@ -375,32 +375,38 @@
       clear(tbody);
 
       for (const srv of currentServices) {
+        const nameColChildren = [
+          el('div', { style: 'font-weight:600;color:var(--text-primary);', text: srv.name }),
+          el('div', {
+            style: 'font-size:12px;color:var(--text-secondary);margin-top:2px;',
+            text: `Nơi nhận: ${srv.pickupLocation || 'Chưa cấu hình'}`,
+          }),
+        ];
+        if (srv.allowAlumni) {
+          nameColChildren.push(
+            el('div', {
+              style: 'font-size:11.5px;color:#0284c7;margin-top:2px;font-weight:500;',
+              text: 'Hỗ trợ cả Cựu SV (/onegate)',
+            })
+          );
+        }
+
         const tr = el('tr', {}, [
-          el('td', { className: 'code-font', style: 'font-weight:700;color:#93c5fd;', text: srv.code }),
-          el('td', {}, [
-            el('div', { style: 'font-weight:600;color:var(--text-primary);', text: srv.name }),
-            el('div', {
-              style: 'font-size:12px;color:#38bdf8;margin-top:2px;',
-              text: `📍 Nơi nhận KQ: ${srv.pickupLocation || 'Chưa cấu hình'}`,
-            }),
-            el('div', {
-              style: 'font-size:12px;color:var(--text-muted);',
-              text: srv.allowAlumni ? 'Hỗ trợ cả SV & Cựu SV (/onegate)' : 'Chỉ SV đang theo học',
-            }),
-          ]),
+          el('td', { className: 'code-font', style: 'font-weight:700;color:#0284c7;', text: srv.code }),
+          el('td', {}, nameColChildren),
           el('td', { text: srv.department }),
-          el('td', { style: 'font-weight:700;', text: `${srv.slaHours} giờ` }),
+          el('td', { style: 'font-weight:600;', text: `${srv.slaHours} giờ` }),
           el('td', {}, [
             el('div', { text: srv.assigneeName || '—' }),
             srv.assigneeUsername
               ? el('div', {
                   className: 'code-font',
-                  style: 'font-size:11px;color:#4ade80;font-weight:700;',
-                  text: `🔑 TK App: ${srv.assigneeUsername}`,
+                  style: 'font-size:11.5px;color:#15803d;font-weight:600;',
+                  text: `TK App: ${srv.assigneeUsername}`,
                 })
               : el('div', {
-                  style: 'font-size:11px;color:#fbbf24;',
-                  text: '⚠️ Chưa gán TK App',
+                  style: 'font-size:11.5px;color:#b45309;',
+                  text: 'Chưa gán TK App',
                 }),
             el('div', { style: 'font-size:12px;color:var(--text-muted);', text: srv.assigneeEmail || '' }),
           ]),
@@ -410,14 +416,14 @@
           el('td', {}, [
             el('button', {
               className: `btn btn-sm ${srv.isActive ? 'btn-primary' : 'btn-secondary'}`,
-              text: srv.isActive ? '🟢 Đang Mở' : '⚪ Đang Tắt',
+              text: srv.isActive ? 'Đang mở' : 'Đang tắt',
               onclick: () => toggleServiceStatus(srv),
             }),
           ]),
           el('td', {}, [
             el('button', {
               className: 'btn btn-sm btn-outline',
-              text: '✏️ Cấu hình',
+              text: 'Cấu hình',
               onclick: () => openServiceEditorModal(srv),
             }),
           ]),
@@ -573,9 +579,9 @@
               el('tr', {}, [
                 el('td', { style: 'font-weight:700;color:var(--text-primary);', text: d.department }),
                 el('td', { text: d.total }),
-                el('td', { style: 'color:#4ade80;font-weight:600;', text: d.completed }),
+                el('td', { style: 'color:#15803d;font-weight:600;', text: d.completed }),
                 el('td', { style: 'color:#dc2626;font-weight:700;', text: d.overdue }),
-                el('td', { style: 'color:#fbbf24;font-weight:700;', text: d.unexplainedOverdue }),
+                el('td', { style: 'color:#b45309;font-weight:700;', text: d.unexplainedOverdue }),
               ])
             );
           }
@@ -590,8 +596,8 @@
         if (!overdues.length) {
           const tr = el('tr', {}, [
             el('td', {
-              text: '🎉 Tuyệt vời! Không có hồ sơ nào bị quá hạn SLA.',
-              style: 'text-align:center;padding:20px;color:#4ade80;font-weight:600;',
+              text: 'Không có hồ sơ nào bị quá hạn SLA.',
+              style: 'text-align:center;padding:20px;color:#15803d;font-weight:600;',
             }),
           ]);
           tr.firstChild.colSpan = 6;

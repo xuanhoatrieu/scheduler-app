@@ -277,9 +277,9 @@ export default function GradesScreen({ user, route }) {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await loadData(true);
+    await Promise.all([loadData(true), loadPendingSurveys()]);
     setRefreshing(false);
-  }, []);
+  }, [loadPendingSurveys]);
 
   const toggleSemester = (idx) => {
     setExpandedSemesters(prev => ({ ...prev, [idx]: !prev[idx] }));
@@ -631,71 +631,59 @@ export default function GradesScreen({ user, route }) {
 
   return (
     <SafeAreaView style={styles.container} edges={['top']}>
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>Điểm Số</Text>
-          <Text style={styles.headerSubtitle}>Kết quả học tập toàn khóa</Text>
-        </View>
-        <TouchableOpacity style={styles.syncBtn} onPress={onRefresh} disabled={refreshing}>
-          {refreshing ? (
-            <ActivityIndicator size="small" color={Colors.textOnPrimary} />
-          ) : (
-            <Ionicons name="sync-outline" size={18} color={Colors.textOnPrimary} />
-          )}
-        </TouchableOpacity>
-      </View>
-
       {/* Segment Control */}
-      <View style={styles.segmentWrap}>
-        <TouchableOpacity
-          style={[styles.segmentBtn, activeTab === 'grades' && styles.segmentBtnActive]}
-          onPress={() => setActiveTab('grades')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name={activeTab === 'grades' ? 'trophy' : 'trophy-outline'}
-            size={14}
-            color={activeTab === 'grades' ? Colors.textOnPrimary : Colors.textSecondary}
-          />
-          <Text style={[styles.segmentText, activeTab === 'grades' && styles.segmentTextActive]}>
-            Bảng Điểm
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.segmentBtn, activeTab === 'curriculum' && styles.segmentBtnActive]}
-          onPress={() => setActiveTab('curriculum')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name={activeTab === 'curriculum' ? 'school' : 'school-outline'}
-            size={14}
-            color={activeTab === 'curriculum' ? Colors.textOnPrimary : Colors.textSecondary}
-          />
-          <Text style={[styles.segmentText, activeTab === 'curriculum' && styles.segmentTextActive]}>
-            CTĐT
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.segmentBtn, activeTab === 'surveys' && styles.segmentBtnActive]}
-          onPress={() => setActiveTab('surveys')}
-          activeOpacity={0.8}
-        >
-          <Ionicons
-            name={activeTab === 'surveys' ? 'clipboard' : 'clipboard-outline'}
-            size={14}
-            color={activeTab === 'surveys' ? Colors.textOnPrimary : Colors.textSecondary}
-          />
-          <Text style={[styles.segmentText, activeTab === 'surveys' && styles.segmentTextActive]}>
-            Khảo Sát
-          </Text>
-          {(pendingSurveys?.totalPendingCount || 0) > 0 && (
-            <View style={[styles.segmentBadge, activeTab === 'surveys' && { backgroundColor: '#fff' }]}>
-              <Text style={[styles.segmentBadgeText, activeTab === 'surveys' && { color: Colors.primary }]}>
-                {pendingSurveys.totalPendingCount}
-              </Text>
-            </View>
-          )}
-        </TouchableOpacity>
+      <View style={styles.topBar}>
+        <View style={styles.segmentWrap}>
+          <TouchableOpacity
+            style={[styles.segmentBtn, activeTab === 'grades' && styles.segmentBtnActive]}
+            onPress={() => setActiveTab('grades')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name={activeTab === 'grades' ? 'trophy' : 'trophy-outline'}
+              size={14}
+              color={activeTab === 'grades' ? Colors.textOnPrimary : Colors.textSecondary}
+            />
+            <Text style={[styles.segmentText, activeTab === 'grades' && styles.segmentTextActive]}>
+              Bảng Điểm
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.segmentBtn, activeTab === 'curriculum' && styles.segmentBtnActive]}
+            onPress={() => setActiveTab('curriculum')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name={activeTab === 'curriculum' ? 'school' : 'school-outline'}
+              size={14}
+              color={activeTab === 'curriculum' ? Colors.textOnPrimary : Colors.textSecondary}
+            />
+            <Text style={[styles.segmentText, activeTab === 'curriculum' && styles.segmentTextActive]}>
+              CTĐT
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.segmentBtn, activeTab === 'surveys' && styles.segmentBtnActive]}
+            onPress={() => setActiveTab('surveys')}
+            activeOpacity={0.8}
+          >
+            <Ionicons
+              name={activeTab === 'surveys' ? 'clipboard' : 'clipboard-outline'}
+              size={14}
+              color={activeTab === 'surveys' ? Colors.textOnPrimary : Colors.textSecondary}
+            />
+            <Text style={[styles.segmentText, activeTab === 'surveys' && styles.segmentTextActive]}>
+              Khảo Sát
+            </Text>
+            {(pendingSurveys?.totalPendingCount || 0) > 0 && (
+              <View style={[styles.segmentBadge, activeTab === 'surveys' && { backgroundColor: '#fff' }]}>
+                <Text style={[styles.segmentBadgeText, activeTab === 'surveys' && { color: Colors.primary }]}>
+                  {pendingSurveys.totalPendingCount}
+                </Text>
+              </View>
+            )}
+          </TouchableOpacity>
+        </View>
       </View>
 
       {activeTab === 'curriculum' ? (
@@ -1027,10 +1015,18 @@ const styles = StyleSheet.create({
     elevation: 3, shadowColor: Colors.primary, shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3, shadowRadius: 4,
   },
+  topBar: {
+    backgroundColor: Colors.surface,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.borderLight,
+  },
   // Segment Control
   segmentWrap: {
-    flexDirection: 'row', backgroundColor: Colors.surface,
-    marginHorizontal: 16, marginTop: 12, borderRadius: 14, padding: 4,
+    flexDirection: 'row', backgroundColor: Colors.background,
+    borderRadius: 12, padding: 4,
     borderWidth: 1, borderColor: Colors.borderLight,
   },
   segmentBtn: {

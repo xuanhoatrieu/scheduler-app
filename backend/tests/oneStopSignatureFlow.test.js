@@ -117,3 +117,87 @@ test('oneStopPdfService: sinh bản Đơn điện tử tiếng Việt có dấu 
   assert.ok(fs.existsSync(diskPath));
   fs.unlinkSync(diskPath);
 });
+
+test('oneStopPdfService + oneStopFormTemplates: chuẩn Nghị định 30 cho DON_HOAN_THI và DANG_KY_THI_GHEP (Kính gửi, ngày tháng, không lặp môn, phụ lục minh chứng, ô Phòng Đào tạo)', () => {
+  const htmlDefer = renderSignedApplicationFormHtml({
+    request: {
+      requestCode: 'MC-2026-0991',
+      serviceCode: 'DON_HOAN_THI',
+      serviceName: 'Đơn xin hoãn thi kết thúc học phần',
+      assignedDepartment: 'DAO_TAO',
+      studentFullName: 'Trần Minh Khôi',
+      studentUsername: 'DTN23531700009',
+      studentClass: 'CNTT 55A',
+      studentFaculty: 'Khoa Công nghệ thông tin',
+      studentPhone: '0912345678',
+      studentEmail: 'dtn23531700009@tuaf.edu.vn',
+      approvalFlow: ['student', 'gvcn', 'faculty'],
+      submittedAt: new Date('2026-12-30T02:00:00Z'),
+      attachments: [
+        { url: '/uploads/onegate/attachments/giay_vien.jpg', name: 'Giấy ra viện BV Đa khoa TW.jpg' },
+        { url: 'https://evil.example.com/xss.png', name: 'Blocked external URL' }
+      ],
+      formData: {
+        courseName: 'Tiếng Anh 1, Marketing',
+        courseCode: 'NN703011',
+        reason: 'Nằm viện điều trị nội trú',
+        selectedExams: [
+          { courseCode: 'NN703011', courseName: 'Tiếng Anh 1', examBatchName: 'ĐHCQ-Thi HK1 Đợt 2', examDate: '2026-12-31', examPeriod: 'Tiết 1-2', examRoom: 'P201', sbd: '015' }
+        ]
+      }
+    },
+    service: { code: 'DON_HOAN_THI', department: 'DAO_TAO' }
+  });
+
+  // 1. Kính gửi đúng 3 nơi + tên phòng tiếng Việt (không in mã DAO_TAO)
+  assert.ok(htmlDefer.includes('Kính gửi:'));
+  assert.ok(htmlDefer.includes('Phòng Đào tạo – Trường Đại học Nông Lâm Thái Nguyên'));
+  assert.ok(htmlDefer.includes('Ban Chủ nhiệm Khoa Công nghệ thông tin'));
+  assert.ok(htmlDefer.includes('Giáo viên chủ nhiệm lớp CNTT 55A'));
+  assert.ok(!htmlDefer.includes('Đơn vị thụ lý: DAO_TAO'));
+  // 2. Địa danh & ngày tháng làm đơn
+  assert.ok(htmlDefer.includes('Thái Nguyên, ngày 30 tháng 12 năm 2026'));
+  // 3. Không lặp trường courseName dạng bảng key-value khi đã có bảng selectedExams
+  assert.ok(!htmlDefer.includes('Tiếng Anh 1, Marketing'));
+  assert.ok(htmlDefer.includes('Nằm viện điều trị nội trú'));
+  // 4. Lời văn chuẩn hoãn thi & cam kết đăng ký thi ghép sớm 2-3 tuần
+  assert.ok(htmlDefer.includes('bảo lưu điểm đánh giá quá trình'));
+  assert.ok(htmlDefer.includes('2–3 tuần'));
+  // 5. Phụ lục ảnh minh chứng an toàn (nhúng ảnh nội bộ, chặn URL ngoài)
+  assert.ok(htmlDefer.includes('PHỤ LỤC: MINH CHỨNG ĐÍNH KÈM (1 tệp)'));
+  assert.ok(htmlDefer.includes('/uploads/onegate/attachments/giay_vien.jpg'));
+  assert.ok(!htmlDefer.includes('evil.example.com'));
+  // 6. Không dùng viền nét đứt, có ô xác nhận Phòng Đào tạo
+  assert.ok(!htmlDefer.includes('border: 1px dashed'));
+  assert.ok(htmlDefer.includes('<div class="sig-role">Phòng Đào tạo</div>'));
+
+  // Kiểm tra Đơn đăng ký thi ghép (DANG_KY_THI_GHEP) có bảng riêng cột "Đợt đã hoãn" & "Đợt thi / Lớp HP đăng ký thi ghép"
+  const htmlMakeup = renderSignedApplicationFormHtml({
+    request: {
+      requestCode: 'MC-2026-0992',
+      serviceCode: 'DANG_KY_THI_GHEP',
+      assignedDepartment: 'DAO_TAO',
+      studentFullName: 'Trần Minh Khôi',
+      studentUsername: 'DTN23531700009',
+      studentClass: 'CNTT 55A',
+      studentFaculty: 'Khoa Công nghệ thông tin',
+      approvalFlow: ['student', 'gvcn', 'faculty'],
+      status: 'completed',
+      assignedStaffName: 'Nguyễn Thị Lan (P. Đào tạo)',
+      completedAt: new Date('2026-12-30T03:00:00Z'),
+      formData: {
+        selectedExams: [
+          { courseCode: 'TY703039', courseName: 'Vi sinh vật thú y', deferredTerm: 'HK2 2025-2026', examBatchName: 'Đợt 2 HK1 2026-2027', examClassName: 'VSVTY 01' }
+        ]
+      }
+    },
+    service: { code: 'DANG_KY_THI_GHEP', department: 'DAO_TAO' }
+  });
+
+  assert.ok(htmlMakeup.includes('ĐƠN ĐĂNG KÝ THI GHÉP HỌC PHẦN'));
+  assert.ok(htmlMakeup.includes('Đợt đã hoãn'));
+  assert.ok(htmlMakeup.includes('Đợt thi / Lớp HP đăng ký thi ghép'));
+  assert.ok(htmlMakeup.includes('HK2 2025-2026'));
+  assert.ok(htmlMakeup.includes('✓ Đã phê duyệt / Xác nhận'));
+  assert.ok(htmlMakeup.includes('Nguyễn Thị Lan (P. Đào tạo)'));
+});
