@@ -5,8 +5,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   buildExamBatchDisplayName,
+  evaluateMakeupDeadlineWindow,
+  extractSubmittedMakeupCourseCodes,
   matchDeferredExamsWithUpcomingBatches,
   buildDeferredExamPush,
+  buildDeferredExamEmail,
   scanAndNotifyDeferredExams
 } = require('../services/deferredExamService');
 const { renderSignedApplicationFormHtml } = require('../services/oneStopPdfService');
@@ -106,9 +109,11 @@ test('deferredExamService: scanAndNotifyDeferredExams đẩy Push chống trùng
     fetchStudentDeferredExams: async () => [
       { studentCode: 'DTC001', idMon: 4953, courseCode: 'TY703039', courseName: 'Vi sinh vật thú y', deferredReason: 'Nằm viện' }
     ],
-    User: { findAll: async () => [{ id: 'stu-1', username: 'DTC001', tuafStudentId: 'sv-id-1' }] },
+    User: { findAll: async () => [{ id: 'stu-1', username: 'DTC001', tuafStudentId: 'sv-id-1', email: 'dtc001@tuaf.edu.vn' }] },
     Grade: { findAll: async () => [] },
+    ServiceRequest: { findAll: async () => [] },
     DeviceToken: { findAll: async () => [{ token: 'ExponentPushToken[stu1token]' }] },
+    sendEmail: async () => true,
     NotificationOutbox: {
       findOrCreate: async ({ where, defaults }) => {
         if (outboxStore.has(where.dedupeKey)) return [outboxStore.get(where.dedupeKey), false];
@@ -118,12 +123,12 @@ test('deferredExamService: scanAndNotifyDeferredExams đẩy Push chống trùng
     }
   };
 
-  const run1 = await scanAndNotifyDeferredExams({ deps: mockDeps });
+  const run1 = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2026-12-20T01:00:00Z') });
   assert.equal(run1.opportunitiesFound, 1);
   assert.equal(run1.pushesQueued, 1);
 
-  // Chạy lần 2 cùng đợt thi -> dedupeKey trùng -> không gửi lặp
-  const run2 = await scanAndNotifyDeferredExams({ deps: mockDeps });
+  // Chạy lần 2 cùng đợt thi & cùng mốc thời gian -> dedupeKey trùng -> không gửi lặp
+  const run2 = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2026-12-20T05:00:00Z') });
   assert.equal(run2.opportunitiesFound, 1);
   assert.equal(run2.pushesQueued, 0);
 });
@@ -153,4 +158,108 @@ test('deferredExamService: báo thi ghép ngay khi môn đang tổ chức trong 
   const push = buildDeferredExamPush(opps[0]);
   assert.equal(push.data.matchSource, 'active_term');
   assert.ok(push.body.includes('4 lớp HP'));
+});
+
+test('deferredExamService: evaluateMakeupDeadlineWindow tính chuẩn 4 mốc nhắc trước kỳ thi (đầu kỳ, 3 tuần, 2 tuần, nhắc chót)', () => {
+  const opp = { examStartDate: '2027-01-25' };
+
+  // Còn 35 ngày (> 3 tuần) -> early_notice
+  const wEarly = evaluateMakeupDeadlineWindow(opp, new Date('2026-12-21T02:00:00Z'));
+  assert.equal(wEarly.daysUntilExam, 35);
+  assert.equal(wEarly.recommendedDeadlineDate, '2027-01-11');
+  assert.equal(wEarly.reminderStage, 'early_notice');
+  assert.equal(wEarly.urgency, 'info');
+
+  // Còn 19 ngày (khung 3 tuần: 15-21 ngày) -> window_3w
+  const w3w = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-06T02:00:00Z'));
+  assert.equal(w3w.daysUntilExam, 19);
+  assert.equal(w3w.reminderStage, 'window_3w');
+  assert.equal(w3w.urgency, 'recommended');
+
+  // Còn 13 ngày (khung 2 tuần: 11-14 ngày) -> window_2w
+  const w2w = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-12T02:00:00Z'));
+  assert.equal(w2w.daysUntilExam, 13);
+  assert.equal(w2w.reminderStage, 'window_2w');
+  assert.equal(w2w.urgency, 'urgent');
+
+  // Còn 7 ngày (<= 10 ngày) -> final_call
+  const wFinal = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-18T02:00:00Z'));
+  assert.equal(wFinal.daysUntilExam, 7);
+  assert.equal(wFinal.reminderStage, 'final_call');
+  assert.equal(wFinal.urgency, 'critical');
+
+  // Đã qua ngày thi -> past_exam
+  const wPast = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-27T02:00:00Z'));
+  assert.equal(wPast.reminderStage, 'past_exam');
+});
+
+test('deferredExamService: nhắc lại đúng mốc 3 tuần & 2 tuần (Push + Email) và TỰ DỪNG khi SV đã nộp đơn thi ghép', async () => {
+  const outboxStore = new Map();
+  const sentEmails = [];
+  let submittedMakeupRequests = [];
+
+  const mockDeps = {
+    getPool: async () => ({}),
+    fetchUpcomingExamBatchCourses: async () => [
+      { idDotThi: 300, tenDot: 'Đợt 1', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-25', denNgay: '2027-01-30', idMon: 4953, courseCode: 'TY703039', courseName: 'Vi sinh vật thú y' }
+    ],
+    fetchActiveTermCourses: async () => [],
+    fetchStudentDeferredExams: async () => [
+      { studentCode: 'DTC009', idMon: 4953, courseCode: 'TY703039', courseName: 'Vi sinh vật thú y', deferredReason: 'Ốm' }
+    ],
+    User: { findAll: async () => [{ id: 'stu-9', username: 'DTC009', fullName: 'Nguyễn Thị B', tuafStudentId: 'sv-9', email: 'dtc009@tuaf.edu.vn' }] },
+    Grade: { findAll: async () => [] },
+    ServiceRequest: {
+      findAll: async ({ where }) => (where.serviceCode === 'DANG_KY_THI_GHEP' ? submittedMakeupRequests : [])
+    },
+    DeviceToken: { findAll: async () => [{ token: 'ExponentPushToken[stu9]' }] },
+    sendEmail: async (payload) => {
+      sentEmails.push(payload);
+      return true;
+    },
+    NotificationOutbox: {
+      findOrCreate: async ({ where, defaults }) => {
+        if (outboxStore.has(where.dedupeKey)) return [outboxStore.get(where.dedupeKey), false];
+        outboxStore.set(where.dedupeKey, defaults);
+        return [defaults, true];
+      }
+    }
+  };
+
+  // 1. Đầu kỳ (còn 35 ngày): chỉ gửi Push early_notice, chưa gửi email
+  const rEarly = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2026-12-21T02:00:00Z') });
+  assert.equal(rEarly.pushesQueued, 1);
+  assert.equal(rEarly.emailsSent, 0);
+
+  // 2. Bước vào mốc 3 tuần trước kỳ thi (còn 19 ngày): gửi Push + Email nhắc sớm
+  const r3w = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-06T02:00:00Z') });
+  assert.equal(r3w.pushesQueued, 1);
+  assert.equal(r3w.emailsSent, 1);
+  assert.equal(sentEmails.length, 1);
+  assert.ok(sentEmails[0].to.includes('dtc009@tuaf.edu.vn'));
+  assert.ok(sentEmails[0].html.includes('2 đến 3 tuần'));
+
+  // 3. Chạy lại cùng mốc 3 tuần hôm sau (còn 18 ngày): không gửi lặp
+  const r3wDup = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-07T02:00:00Z') });
+  assert.equal(r3wDup.pushesQueued, 0);
+  assert.equal(r3wDup.emailsSent, 0);
+
+  // 4. Bước vào mốc 2 tuần (còn 13 ngày) nhưng SV ĐÃ NỘP ĐƠN thi ghép -> tự dừng nhắc hoàn toàn!
+  submittedMakeupRequests = [
+    { serviceCode: 'DANG_KY_THI_GHEP', status: 'submitted', formData: { selectedExams: [{ courseCode: 'TY703039', courseName: 'Vi sinh vật thú y' }] } }
+  ];
+  assert.ok(extractSubmittedMakeupCourseCodes(submittedMakeupRequests).has('TY703039'));
+
+  const r2wAfterSubmit = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-12T02:00:00Z') });
+  assert.equal(r2wAfterSubmit.suppressedSubmitted, 1);
+  assert.equal(r2wAfterSubmit.opportunitiesFound, 0);
+  assert.equal(r2wAfterSubmit.pushesQueued, 0);
+  assert.equal(r2wAfterSubmit.emailsSent, 0);
+
+  const emailCheck = buildDeferredExamEmail({
+    student: { fullName: 'Nguyễn Thị B', username: 'DTC009' },
+    opp: { courseCode: 'TY703039', courseName: 'Vi sinh vật thú y', reminderStage: 'window_2w', estimatedExamDate: '2027-01-25', recommendedDeadlineDate: '2027-01-11' }
+  });
+  assert.ok(emailCheck.subject.includes('Vi sinh vật thú y'));
+  assert.ok(emailCheck.html.includes('11/01/2027'));
 });

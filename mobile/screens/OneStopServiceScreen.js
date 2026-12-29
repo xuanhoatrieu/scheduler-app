@@ -179,7 +179,7 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
         openApplyModal(matched, prefillData || {});
       }
     }
-  }, [route?.params?.prefillServiceCode, services]);
+  }, [route?.params?.prefillServiceCode, route?.params?.prefillNonce, services]);
 
   const deferService = services.find((s) => s.code === 'DON_HOAN_THI') || null;
   const makeupService = services.find((s) => s.code === 'DANG_KY_THI_GHEP') || null;
@@ -480,36 +480,100 @@ export default function OneStopServiceScreen({ user, route, navigation }) {
                 <Ionicons name="chevron-forward" size={18} color="#64748b" />
               </TouchableOpacity>
 
-              {/* BANNER CƠ HỘI ĐĂNG KÝ THI GHÉP CHO SV HOÃN THI */}
-              {deferredOpps.length > 0 && (
-                <View style={{ backgroundColor: '#fef2f2', borderWidth: 1, borderColor: '#fecaca', borderRadius: 14, padding: 12, marginBottom: 12 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
-                    <Ionicons name="notifications-circle" size={18} color="#dc2626" />
-                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#991b1b', flex: 1 }}>
-                      Đợt thi sắp tới có {deferredOpps.length} môn bạn đã hoãn thi!
-                    </Text>
-                  </View>
-                  {deferredOpps.map((opp, idx) => (
-                    <View
-                      key={`${opp.idDotThi}_${opp.courseCode}_${idx}`}
-                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, backgroundColor: '#fff', borderRadius: 10, padding: 10, marginTop: 6, borderWidth: 1, borderColor: '#fee2e2' }}
-                    >
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>{opp.courseName}</Text>
-                        <Text style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                          {opp.courseCode} • {opp.examBatchName} {opp.examDate ? `(${opp.examDate})` : opp.examStartDate ? `(${opp.examStartDate})` : ''}
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        style={{ backgroundColor: '#dc2626', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
-                        onPress={() => openExamModal('makeup', opp)}
+              {/* BANNER NHẮC NỘP ĐƠN THI GHÉP SỚM (TRƯỚC KỲ THI 2-3 TUẦN) */}
+              {(() => {
+                const pendingOpps = deferredOpps.filter((o) => !o.alreadySubmitted);
+                if (pendingOpps.length === 0) return null;
+                const isCritical = pendingOpps.some((o) => o.urgency === 'critical');
+                const fmtDate = (iso) => {
+                  if (!iso || typeof iso !== 'string') return '';
+                  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+                  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+                };
+                return (
+                  <View
+                    style={{
+                      backgroundColor: isCritical ? '#fef2f2' : '#fffbeb',
+                      borderWidth: 1,
+                      borderColor: isCritical ? '#fecaca' : '#fde68a',
+                      borderRadius: 14,
+                      padding: 12,
+                      marginBottom: 12,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                      <Ionicons
+                        name="alarm"
+                        size={18}
+                        color={isCritical ? '#dc2626' : '#d97706'}
+                      />
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: '800',
+                          color: isCritical ? '#991b1b' : '#92400e',
+                          flex: 1,
+                        }}
                       >
-                        <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '800' }}>Đăng ký thi ghép</Text>
-                      </TouchableOpacity>
+                        Nhắc đăng ký thi ghép sớm ({pendingOpps.length} môn đã hoãn thi)
+                      </Text>
                     </View>
-                  ))}
-                </View>
-              )}
+                    <Text style={{ fontSize: 11.5, color: '#475569', lineHeight: 16, marginBottom: 6 }}>
+                      Nên nộp đơn trước kỳ thi 2–3 tuần để GVCN, BCN Khoa ký duyệt và Phòng Đào tạo kịp lập kế hoạch, danh sách thi.
+                    </Text>
+                    {pendingOpps.map((opp, idx) => (
+                      <View
+                        key={`${opp.idDotThi || opp.kyDangKy}_${opp.courseCode}_${idx}`}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          backgroundColor: '#fff',
+                          borderRadius: 10,
+                          padding: 10,
+                          marginTop: 6,
+                          borderWidth: 1,
+                          borderColor: isCritical ? '#fee2e2' : '#fef3c7',
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>
+                            {opp.courseName}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                            {opp.courseCode} • {opp.examBatchName}
+                          </Text>
+                          {opp.recommendedDeadlineDate ? (
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '700',
+                                color: opp.urgency === 'critical' || opp.urgency === 'urgent' ? '#dc2626' : '#b45309',
+                                marginTop: 3,
+                              }}
+                            >
+                              Nên nộp trước {fmtDate(opp.recommendedDeadlineDate)}
+                              {opp.daysUntilExam != null ? ` (còn ${opp.daysUntilExam} ngày tới kỳ thi)` : ''}
+                            </Text>
+                          ) : null}
+                        </View>
+                        <TouchableOpacity
+                          style={{
+                            backgroundColor: isCritical ? '#dc2626' : '#d97706',
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                          }}
+                          onPress={() => openExamModal('makeup', opp)}
+                        >
+                          <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '800' }}>Làm đơn</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ))}
+                  </View>
+                );
+              })()}
 
               <View style={styles.infoBanner}>
                 <Ionicons name="shield-checkmark" size={20} color="#166534" />

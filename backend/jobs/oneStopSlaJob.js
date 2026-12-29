@@ -119,15 +119,15 @@ function initOneStopCronJobs() {
     }
   );
 
-  // Quét sinh viên hoãn thi khớp đợt thi sắp tới lúc 07:30 hàng ngày -> Push nhắc đăng ký Thi ghép
+  // Quét sinh viên hoãn thi khớp đợt thi / môn tổ chức trong kỳ lúc 07:30 hàng ngày -> Push + Email nhắc sớm (trước kỳ thi 2-3 tuần)
   cron.schedule(
     '30 7 * * *',
     async () => {
       try {
         const res = await scanAndNotifyDeferredExams();
-        if (res.pushesQueued > 0) {
+        if (res.pushesQueued > 0 || res.emailsSent > 0) {
           console.log(
-            `📝 [DeferredExam Cron] Đã quét ${res.scannedStudents} SV: ${res.opportunitiesFound} cơ hội thi ghép, xếp hàng ${res.pushesQueued} Push.`
+            `📝 [DeferredExam Cron] Đã quét ${res.scannedStudents} SV: ${res.opportunitiesFound} cơ hội thi ghép, xếp hàng ${res.pushesQueued} Push, gửi ${res.emailsSent || 0} Email (bỏ qua ${res.suppressedSubmitted || 0} môn đã nộp đơn).`
           );
         }
       } catch (err) {

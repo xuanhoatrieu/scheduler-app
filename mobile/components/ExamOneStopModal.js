@@ -649,6 +649,14 @@ export default function ExamOneStopModal({
               ) : (
                 /* ================= TAB 2: ĐĂNG KÝ THI GHÉP ================= */
                 <View>
+                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                    <Ionicons name="time-outline" size={16} color="#b45309" style={{ marginTop: 1 }} />
+                    <Text style={{ flex: 1, fontSize: 12, color: '#92400e', lineHeight: 17 }}>
+                      <Text style={{ fontWeight: '800' }}>Lưu ý nộp sớm: </Text>
+                      Vui lòng nộp đơn đăng ký thi ghép <Text style={{ fontWeight: '800' }}>trước kỳ thi 2–3 tuần</Text> để GVCN, BCN Khoa kịp phê duyệt và Phòng Đào tạo lập kế hoạch, danh sách thi gửi các đơn vị liên quan.
+                    </Text>
+                  </View>
+
                   <View style={styles.secRow}>
                     <Text style={styles.secTitle}>
                       1. Chọn môn &amp; đợt thi ghép ({selectedMakeupList.length} môn)
@@ -690,13 +698,33 @@ export default function ExamOneStopModal({
                               color={checked ? Colors.primary : '#94a3b8'}
                             />
                             <View style={{ flex: 1 }}>
-                              <Text style={styles.examName}>
-                                {course.courseName} {course.courseCode ? `(${course.courseCode})` : ''}
-                              </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <Text style={styles.examName}>
+                                  {course.courseName} {course.courseCode ? `(${course.courseCode})` : ''}
+                                </Text>
+                                {course.alreadySubmitted ? (
+                                  <View style={{ backgroundColor: '#dcfce7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
+                                    <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#15803d' }}>Đã nộp đơn</Text>
+                                  </View>
+                                ) : null}
+                              </View>
                               <Text style={styles.examMeta}>
                                 Đã hoãn: {course.deferredTerm || 'Đợt trước'}
                                 {course.source === 'app_request' ? ' • Từ đơn trên App' : ''}
                               </Text>
+                              {!course.alreadySubmitted && course.recommendedDeadlineDate ? (
+                                <Text
+                                  style={{
+                                    fontSize: 11.5,
+                                    fontWeight: '700',
+                                    color: course.urgency === 'critical' || course.urgency === 'urgent' ? '#dc2626' : '#b45309',
+                                    marginTop: 3,
+                                  }}
+                                >
+                                  Nên nộp trước {course.recommendedDeadlineDate.split('-').reverse().join('/')}
+                                  {course.daysUntilExam != null ? ` (còn ${course.daysUntilExam} ngày tới kỳ thi)` : ''}
+                                </Text>
+                              ) : null}
                             </View>
                           </TouchableOpacity>
 

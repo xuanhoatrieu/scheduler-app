@@ -257,7 +257,7 @@
       }
       for (const a of data) {
         const titleCell = el('td', {}, [
-          el('div', { text: a.title, style: 'font-weight:600;color:#f1f5f9;' }),
+          el('div', { text: a.title, style: 'font-weight:600;color:var(--text-primary);' }),
           el('div', { className: 'form-hint', style: 'margin:2px 0 0;', text: `${a.senderLabel}${a.body.length > 90 ? ` · ${a.body.slice(0, 90)}…` : ` · ${a.body}`}` })
         ]);
         titleCell.title = a.body;

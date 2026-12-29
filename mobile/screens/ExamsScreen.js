@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -12,9 +13,15 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { getExams, getScheduleSemesters } from '../services/api';
+import { getDeferredExamOpportunities, getExams, getScheduleSemesters } from '../services/api';
 import { syncReminders } from '../services/reminderSync';
 import { Colors } from '../theme/colors';
+
+const formatViIsoDate = (iso) => {
+  if (!iso || typeof iso !== 'string') return '';
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+};
 
 const DAY_NAMES = {
   0: 'Chủ Nhật',
@@ -54,7 +61,9 @@ const getDynamicSemesters = () => {
 };
 
 export default function ExamsScreen({ user }) {
+  const navigation = useNavigation();
   const [examData, setExamData] = useState([]);
+  const [makeupReminders, setMakeupReminders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -105,6 +114,12 @@ export default function ExamsScreen({ user }) {
         if (isMounted) setSelectedSemIdx(targetIdx);
 
         await loadData(false, targetIdx, semList);
+        if (user?.role === 'student') {
+          const oppRes = await getDeferredExamOpportunities().catch(() => null);
+          if (isMounted && oppRes?.success && Array.isArray(oppRes.data)) {
+            setMakeupReminders(oppRes.data.filter((o) => !o.alreadySubmitted));
+          }
+        }
       } catch (err) {
         console.warn('Lỗi tải danh mục học kỳ lịch thi:', err.message);
         await loadData(false, 0);
@@ -125,8 +140,14 @@ export default function ExamsScreen({ user }) {
       setSemesters(currentList);
     }
     await loadData(true, selectedSemIdx, currentList);
+    if (user?.role === 'student') {
+      const oppRes = await getDeferredExamOpportunities().catch(() => null);
+      if (oppRes?.success && Array.isArray(oppRes.data)) {
+        setMakeupReminders(oppRes.data.filter((o) => !o.alreadySubmitted));
+      }
+    }
     setRefreshing(false);
-  }, [selectedSemIdx, semesters]);
+  }, [selectedSemIdx, semesters, user?.role]);
 
   const onSelectSemester = async (idx) => {
     if (idx !== selectedSemIdx) {
@@ -320,6 +341,57 @@ export default function ExamsScreen({ user }) {
         }
         ListHeaderComponent={
           <>
+            {/* Thẻ nhắc nộp đơn thi ghép sớm (trước kỳ thi 2-3 tuần) */}
+            {makeupReminders.length > 0 && !searchQuery ? (() => {
+              const hasCritical = makeupReminders.some((o) => o.urgency === 'critical');
+              const hasUrgent = makeupReminders.some((o) => o.urgency === 'urgent' || o.urgency === 'recommended');
+              const palette = hasCritical
+                ? { bg: '#FEF2F2', border: '#FECACA', accent: '#DC2626', title: '#991B1B' }
+                : hasUrgent
+                ? { bg: '#FFFBEB', border: '#FDE68A', accent: '#D97706', title: '#92400E' }
+                : { bg: '#EFF6FF', border: '#BFDBFE', accent: '#1D4ED8', title: '#1E3A8A' };
+              return (
+                <View style={[styles.makeupBanner, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+                  <View style={styles.makeupBannerHead}>
+                    <Ionicons name="alarm-outline" size={18} color={palette.accent} />
+                    <Text style={[styles.makeupBannerTitle, { color: palette.title }]}>
+                      Nhắc đăng ký thi ghép sớm ({makeupReminders.length} môn hoãn thi)
+                    </Text>
+                  </View>
+                  <Text style={styles.makeupBannerNote}>
+                    Vui lòng nộp đơn trước kỳ thi 2–3 tuần để GVCN, BCN Khoa duyệt và Phòng Đào tạo kịp lập kế hoạch, danh sách thi gửi các đơn vị.
+                  </Text>
+                  {makeupReminders.slice(0, 3).map((opp, idx) => (
+                    <View key={`${opp.courseCode}_${idx}`} style={styles.makeupItemRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.makeupCourseName} numberOfLines={1}>
+                          {opp.courseName} ({opp.courseCode})
+                        </Text>
+                        <Text style={styles.makeupMeta} numberOfLines={2}>
+                          {opp.recommendedDeadlineDate
+                            ? `Nên nộp trước ${formatViIsoDate(opp.recommendedDeadlineDate)}`
+                            : 'Nên nộp sớm trong học kỳ'}
+                          {opp.daysUntilExam != null ? ` • Còn ${opp.daysUntilExam} ngày tới kỳ thi` : ''}
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        style={[styles.makeupActionBtn, { backgroundColor: palette.accent }]}
+                        onPress={() =>
+                          navigation.navigate('OneStop', {
+                            prefillServiceCode: 'DANG_KY_THI_GHEP',
+                            prefillFormData: opp,
+                            prefillNonce: Date.now(),
+                          })
+                        }
+                      >
+                        <Text style={styles.makeupActionTxt}>Làm đơn</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </View>
+              );
+            })() : null}
+
             {/* Hero Card: Môn thi gần nhất */}
             {nextExam && !searchQuery ? (
               <View style={styles.heroCard}>
@@ -636,4 +708,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20, paddingVertical: 12, borderRadius: 12, marginTop: 20,
   },
   emptySyncBtnText: { color: Colors.textOnPrimary, fontSize: 14, fontWeight: '700' },
+  makeupBanner: {
+    borderWidth: 1, borderRadius: 14, padding: 12, marginBottom: 14,
+  },
+  makeupBannerHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  makeupBannerTitle: { fontSize: 13.5, fontWeight: '800', flex: 1 },
+  makeupBannerNote: { fontSize: 11.5, color: '#475569', lineHeight: 16, marginBottom: 8 },
+  makeupItemRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFFFFF',
+    borderRadius: 10, padding: 10, marginTop: 6, borderWidth: 1, borderColor: '#E2E8F0',
+  },
+  makeupCourseName: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  makeupMeta: { fontSize: 11.5, color: '#64748B', marginTop: 2 },
+  makeupActionBtn: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8 },
+  makeupActionTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
 });

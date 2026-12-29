@@ -47,11 +47,11 @@
   };
 
   const ENF_LABELS = {
-    none: 'Không chế tài',
-    soft_nudge: 'Nhắc mềm (Push/Banner)',
-    lock_course_grade: '🔒 Khóa điểm học phần',
-    lock_onestop: '🔒 Chặn gửi Một cửa',
-    lock_teaching_payment: '🔒 Khóa mềm Thanh toán giờ giảng'
+    none: 'Không ràng buộc',
+    soft_nudge: 'Nhắc nhở',
+    lock_course_grade: 'Khóa điểm học phần',
+    lock_onestop: 'Chặn gửi Một cửa',
+    lock_teaching_payment: 'Khóa thanh toán giờ giảng'
   };
 
   let cachedTemplates = [];
@@ -108,9 +108,8 @@
 
     cachedTemplates.forEach((t) => {
       const editBtn = el('button', {
-        className: 'btn btn-secondary',
-        style: 'padding:4px 8px;font-size:11px;',
-        text: '✏️ Sửa câu hỏi',
+        className: 'btn btn-secondary btn-xs',
+        text: 'Sửa câu hỏi',
         onclick: () => openTemplateQuestionsEditor(t)
       });
 
@@ -134,7 +133,7 @@
     const panel = $('srv-editor-panel');
     if (!panel) return;
     panel.style.display = 'block';
-    $('srv-editor-title').textContent = `✏️ Chỉnh sửa trực tiếp bộ câu hỏi: [${template.code}] ${template.title}`;
+    $('srv-editor-title').textContent = `Chỉnh sửa bộ câu hỏi: [${template.code}] ${template.title}`;
     await reloadEditorQuestions();
     panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
@@ -162,9 +161,9 @@
         chkReq.checked = Boolean(q.isRequired);
 
         const btnSave = el('button', {
-          className: 'btn btn-primary',
-          style: 'padding:4px 8px;font-size:11px;margin-right:4px;',
-          text: '💾 Lưu',
+          className: 'btn btn-primary btn-xs',
+          style: 'margin-right:4px;',
+          text: 'Lưu',
           onclick: async () => {
             try {
               await apiJson(`/api/admin/surveys/questions/${q.id}`, {
@@ -186,9 +185,8 @@
         });
 
         const btnDel = el('button', {
-          className: 'btn btn-secondary',
-          style: 'padding:4px 8px;font-size:11px;color:#b91c1c;',
-          text: '🗑',
+          className: 'btn btn-danger-outline btn-xs',
+          text: 'Xóa',
           onclick: async () => {
             if (!confirm(`Xóa câu "${q.questionCode}: ${q.questionText}"?`)) return;
             try {
@@ -287,30 +285,29 @@
       });
 
       const statsBtn = el('button', {
-        className: 'btn btn-primary',
-        style: 'padding:4px 8px;font-size:11px;margin-right:4px;',
-        text: '📊 Thống kê',
+        className: 'btn btn-primary btn-xs',
+        style: 'margin-right:4px;',
+        text: 'Thống kê',
         onclick: () => loadCampaignAnalyticsView(c.id)
       });
 
       const exportBtn = el('button', {
-        className: 'btn btn-secondary',
-        style: 'padding:4px 8px;font-size:11px;',
-        text: '📥 Excel',
+        className: 'btn btn-secondary btn-xs',
+        text: 'Excel',
         onclick: () => {
           window.open(`/api/admin/surveys/campaigns/${c.id}/export`, '_blank');
         }
       });
 
       const tr = el('tr', {}, [
-        el('td', { text: c.title, style: 'font-weight:700;' }),
+        el('td', { text: c.title, style: 'font-weight:600;' }),
         el('td', { text: `${AUDIENCE_LABELS[c.audienceType] || c.audienceType} / ${EDU_LABELS[c.educationLevelScope] || c.educationLevelScope}` }),
         el('td', { text: ENF_LABELS[c.enforcementMode] || c.enforcementMode }),
         el('td', { text: c.schoolYear ? `HK${c.semester || ''} ${c.schoolYear}` : '—' }),
         el('td', { text: periodStr, style: 'font-size:12px;' }),
         el('td', {
-          text: c.status === 'active' ? '🟢 Đang mở' : c.status === 'closed' ? '🔴 Đã đóng' : '⚪ Nháp',
-          style: 'font-weight:700;'
+          text: c.status === 'active' ? 'Đang mở' : c.status === 'closed' ? 'Đã đóng' : 'Nháp',
+          style: `font-weight:600;color:${c.status === 'active' ? '#15803d' : c.status === 'closed' ? '#dc2626' : '#64748b'};`
         }),
         el('td', {}, [statusBtn, statsBtn, exportBtn])
       ]);
@@ -326,7 +323,7 @@
     try {
       const res = await apiJson(`/api/admin/surveys/campaigns/${campaignId}/analytics`);
       const d = res.data;
-      $('srv-analytics-title').textContent = `📊 Báo cáo Khảo sát: ${d.campaign.title}`;
+      $('srv-analytics-title').textContent = `Báo cáo khảo sát: ${d.campaign.title}`;
       $('srv-stat-raw').textContent = String(d.summary.totalResponsesRaw);
       $('srv-stat-analyzed').textContent = String(d.summary.targetCount);
       $('srv-stat-avg').textContent = d.summary.overallAvgScore != null ? `${d.summary.overallAvgScore} / 5` : '—';

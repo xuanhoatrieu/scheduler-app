@@ -3420,7 +3420,7 @@ adminRouter.post('/deferred-exams/scan', async (_req, res) => {
     const result = await scanAndNotifyDeferredExams();
     return res.json({
       success: true,
-      message: `Đã quét ${result.scannedStudents} SV: tìm thấy ${result.opportunitiesFound} cơ hội thi ghép, xếp hàng ${result.pushesQueued} Push.`,
+      message: `Đã quét ${result.scannedStudents} SV: ${result.opportunitiesFound} cơ hội thi ghép chưa nộp đơn, xếp hàng ${result.pushesQueued} Push, gửi ${result.emailsSent || 0} Email.`,
       data: result,
     });
   } catch (error) {

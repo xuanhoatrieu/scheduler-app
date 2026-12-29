@@ -149,7 +149,7 @@
         const tr = el('tr', {}, [
           el('td', { className: 'code-font', style: 'font-weight:700;color:#60a5fa;', text: reqItem.requestCode }),
           el('td', {}, [
-            el('div', { style: 'font-weight:600;color:#fff;', text: reqItem.studentFullName }),
+            el('div', { style: 'font-weight:600;color:var(--text-primary);', text: reqItem.studentFullName }),
             el('div', {
               style: 'font-size:12px;color:var(--text-muted);',
               text: `${reqItem.studentUsername || reqItem.nationalId || 'Cựu SV'} • ${reqItem.studentClass || '—'}`,
@@ -173,7 +173,7 @@
             }),
             isOverdue && !reqItem.overdueReason
               ? el('div', {
-                  style: 'font-size:11px;color:#fca5a5;margin-top:2px;',
+                  style: 'font-size:11px;color:#b91c1c;margin-top:2px;',
                   text: '⚠️ Chưa giải trình quá hạn',
                 })
               : null,
@@ -378,7 +378,7 @@
         const tr = el('tr', {}, [
           el('td', { className: 'code-font', style: 'font-weight:700;color:#93c5fd;', text: srv.code }),
           el('td', {}, [
-            el('div', { style: 'font-weight:600;color:#fff;', text: srv.name }),
+            el('div', { style: 'font-weight:600;color:var(--text-primary);', text: srv.name }),
             el('div', {
               style: 'font-size:12px;color:#38bdf8;margin-top:2px;',
               text: `📍 Nơi nhận KQ: ${srv.pickupLocation || 'Chưa cấu hình'}`,
@@ -571,10 +571,10 @@
           for (const d of depts) {
             deptTbody.appendChild(
               el('tr', {}, [
-                el('td', { style: 'font-weight:700;color:#fff;', text: d.department }),
+                el('td', { style: 'font-weight:700;color:var(--text-primary);', text: d.department }),
                 el('td', { text: d.total }),
                 el('td', { style: 'color:#4ade80;font-weight:600;', text: d.completed }),
-                el('td', { style: 'color:#f87171;font-weight:700;', text: d.overdue }),
+                el('td', { style: 'color:#dc2626;font-weight:700;', text: d.overdue }),
                 el('td', { style: 'color:#fbbf24;font-weight:700;', text: d.unexplainedOverdue }),
               ])
             );
@@ -608,7 +608,7 @@
 
             overdueTbody.appendChild(
               el('tr', {}, [
-                el('td', { className: 'code-font', style: 'font-weight:700;color:#f87171;', text: item.requestCode }),
+                el('td', { className: 'code-font', style: 'font-weight:700;color:#dc2626;', text: item.requestCode }),
                 el('td', {}, [
                   el('div', { style: 'font-weight:600;', text: item.serviceName }),
                   el('div', { style: 'font-size:12px;color:var(--text-muted);', text: item.assignedDepartment }),
