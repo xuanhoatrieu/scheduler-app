@@ -297,6 +297,26 @@ export default function StaffOneStopScreen({ onBack }) {
               <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
                 SV: {item.studentFullName} ({item.studentUsername}) • Lớp {item.studentClass}
               </Text>
+              {(item.studentPhone || item.studentEmail) ? (
+                <Text style={{ fontSize: 11.5, color: '#64748b', marginTop: 2 }}>
+                  📞 {item.studentPhone || '—'} • ✉️ {item.studentEmail || '—'}
+                </Text>
+              ) : null}
+              {Array.isArray(item.formData?.selectedExams) && item.formData.selectedExams.length > 0 && (
+                <View style={{ marginTop: 6, padding: 8, backgroundColor: '#f8fafc', borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0f172a', marginBottom: 3 }}>
+                    Học phần ({item.formData.selectedExams.length} môn):
+                  </Text>
+                  {item.formData.selectedExams.map((ex, i) => (
+                    <Text key={i} style={{ fontSize: 11.5, color: '#334155', marginBottom: 2 }}>
+                      • {ex.courseName}{ex.courseCode ? ` (${ex.courseCode})` : ''}
+                      {ex.examBatchName ? ` — ${ex.examBatchName}` : ''}
+                      {ex.examDate ? ` • ${ex.examDate}` : ''}
+                      {ex.examPeriod ? ` (${ex.examPeriod})` : ''}
+                    </Text>
+                  ))}
+                </View>
+              )}
               {item.gvcnSignedBy ? (
                 <Text style={{ fontSize: 11.5, color: '#166534', marginTop: 4 }}>
                   ✔ GVCN đã ký: {item.gvcnSignedBy} {item.homeroomNote ? `— "${item.homeroomNote}"` : ''}
@@ -465,7 +485,36 @@ export default function StaffOneStopScreen({ onBack }) {
                 <Text style={styles.srvName}>{selectedReq.serviceName}</Text>
                 <Text style={styles.studentLine}>
                   SV: {selectedReq.studentFullName} ({selectedReq.studentUsername || selectedReq.nationalId})
+                  {selectedReq.studentClass ? ` • Lớp ${selectedReq.studentClass}` : ''}
+                  {selectedReq.studentFaculty ? ` • ${selectedReq.studentFaculty}` : ''}
                 </Text>
+                {(selectedReq.studentPhone || selectedReq.studentEmail) ? (
+                  <Text style={{ fontSize: 12, color: '#475569', marginBottom: 8 }}>
+                    📞 {selectedReq.studentPhone || '—'} • ✉️ {selectedReq.studentEmail || '—'}
+                  </Text>
+                ) : null}
+                {Array.isArray(selectedReq.formData?.selectedExams) && selectedReq.formData.selectedExams.length > 0 && (
+                  <View style={{ marginBottom: 10, padding: 10, backgroundColor: '#f8fafc', borderRadius: 10, borderWidth: 1, borderColor: '#cbd5e1' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f172a', marginBottom: 4 }}>
+                      📚 Danh sách học phần ({selectedReq.formData.selectedExams.length} môn):
+                    </Text>
+                    {selectedReq.formData.selectedExams.map((ex, i) => (
+                      <Text key={i} style={{ fontSize: 12, color: '#334155', marginBottom: 4 }}>
+                        {i + 1}. <Text style={{ fontWeight: '700' }}>{ex.courseName}</Text>
+                        {ex.courseCode ? ` (${ex.courseCode})` : ''}
+                        {ex.examBatchName ? `\n   Đợt: ${ex.examBatchName}` : ''}
+                        {ex.examDate ? ` • Ngày ${ex.examDate}` : ''}
+                        {ex.examPeriod ? ` • ${ex.examPeriod}` : ''}
+                        {ex.examClassName ? `\n   Lớp HP: ${ex.examClassName}` : ''}
+                      </Text>
+                    ))}
+                    {selectedReq.formData?.reason ? (
+                      <Text style={{ fontSize: 12, color: '#9a3412', marginTop: 2 }}>
+                        Lý do: {selectedReq.formData.reason}
+                      </Text>
+                    ) : null}
+                  </View>
+                )}
 
                 {/* Đối soát lệ phí nếu có */}
                 {Number(selectedReq.feeAmount) > 0 && (

@@ -31,6 +31,7 @@ const {
 } = require('../services/oneStopPdfService');
 const {
   enqueueUserPush,
+  notifyApprovalStepPending,
   notifyNewRequest,
   notifyReceiptUploaded,
   notifyStudentStatusUpdate,
@@ -39,6 +40,7 @@ const {
 } = require('../services/oneStopNotificationService');
 const {
   getStudentDeferredExamOpportunities,
+  getStudentExamOneStopContext,
   scanAndNotifyDeferredExams,
 } = require('../services/deferredExamService');
 const { scanOneStopSla } = require('../jobs/oneStopSlaJob');
@@ -225,48 +227,154 @@ function enrichRequestPayload(requestInstance, serviceInstance = null) {
  * Helper: Tra cứu Số điện thoại & Email của sinh viên đang theo học từ CSDL TUAF (STU_HoSoSinhVien)
  * kèm fallback từ hồ sơ Một cửa gần nhất của sinh viên trong PostgreSQL
  */
-async function resolveStudentContactFromDb(user) {
-  if (!user) return { phone: '', email: '', className: '' };
-  let phone = String(user.phone || '').trim();
-  let email = String(user.email || '').trim();
-  let className = String(user.className || '').trim();
+function formatStudentDob(val) {
+  if (!val) return '';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return '';
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
 
-  const username = String(user.username || '').trim();
-  if ((!phone || !email) && username) {
+function buildDefaultSchoolEmail(maSv) {
+  const code = String(maSv || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (!code || !/^[a-z0-9._-]+$/.test(code)) return '';
+  return `${code}@tuaf.edu.vn`;
+}
+
+function sanitizeSelectedExams(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .slice(0, 20)
+    .filter((item) => item && typeof item === 'object' && (item.courseName || item.courseCode))
+    .map((item) => ({
+      idMon: item.idMon != null ? Number(item.idMon) || item.idMon : null,
+      courseCode: String(item.courseCode || '').trim().slice(0, 50),
+      courseName: String(item.courseName || '').trim().slice(0, 200),
+      idDotThi: item.idDotThi != null ? Number(item.idDotThi) || item.idDotThi : null,
+      examBatchCode: String(item.examBatchCode || '').trim().slice(0, 50),
+      examBatchName: String(item.examBatchName || '').trim().slice(0, 250),
+      idThi: item.idThi != null ? Number(item.idThi) || item.idThi : null,
+      examDate: String(item.examDate || '').trim().slice(0, 40),
+      examPeriod: String(item.examPeriod || '').trim().slice(0, 80),
+      examRoom: String(item.examRoom || '').trim().slice(0, 80),
+      sbd: String(item.sbd || '').trim().slice(0, 40),
+      examClassName: String(item.examClassName || '').trim().slice(0, 200),
+      deferredTerm: String(item.deferredTerm || '').trim().slice(0, 100),
+      deferredReason: String(item.deferredReason || '').trim().slice(0, 300),
+    }));
+}
+
+async function resolveStudentContactFromDb(user) {
+  const empty = {
+    fullName: String(user?.fullName || user?.name || '').trim(),
+    studentCode: String(user?.username || '').trim(),
+    phone: String(user?.phone || '').trim(),
+    email: String(user?.email || '').trim(),
+    schoolEmail: '',
+    personalEmail: '',
+    className: String(user?.className || '').trim(),
+    dob: '',
+    gender: '',
+    idCard: '',
+    cohort: null,
+    educationSystem: '',
+    heId: null,
+    majorName: '',
+    specializationName: '',
+    facultyName: String(user?.department || '').trim(),
+  };
+  if (!user) return empty;
+
+  const profile = { ...empty };
+  const username = profile.studentCode;
+
+  if (username) {
     try {
       const pool = await getPool().catch(() => null);
       if (pool) {
         const sql = require('mssql');
-        const req = pool.request();
+        const querySql = `
+          SELECT TOP 1
+            sv.ID_sv,
+            sv.Ma_sv,
+            sv.Ho_ten,
+            sv.Ngay_sinh,
+            sv.ID_gioi_tinh,
+            sv.CMND,
+            sv.Dienthoai_canhan,
+            sv.Dienthoai_canhan2,
+            sv.Dien_thoai_NR,
+            sv.Email,
+            sv.EmailTruong,
+            sv.Ma_lop,
+            l.Ten_lop,
+            l.Khoa_hoc,
+            l.ID_he,
+            h.Ten_he,
+            cn.Chuyen_nganh,
+            n.Ten_nganh,
+            k.Ten_khoa
+          FROM STU_HoSoSinhVien sv
+          OUTER APPLY (
+            SELECT TOP 1 ds.ID_lop
+            FROM STU_DanhSach ds
+            WHERE ds.ID_sv = sv.ID_sv
+            ORDER BY CASE WHEN ISNULL(ds.Trang_thai, 0) = 0 THEN 0 ELSE 1 END, ds.ID_lop DESC
+          ) dsl
+          LEFT JOIN STU_Lop l ON dsl.ID_lop = l.ID_lop
+          LEFT JOIN dmHe h ON l.ID_he = h.ID_he
+          LEFT JOIN dmChuyenNganh cn ON l.ID_chuyen_nganh = cn.ID_chuyen_nganh
+          LEFT JOIN dmNganh n ON cn.ID_nganh = n.ID_nganh
+          LEFT JOIN dmKhoa k ON l.ID_khoa = k.ID_khoa
+        `;
         let row = null;
         if (user.tuafStudentId) {
+          const req = pool.request();
           req.input('idSv', sql.UniqueIdentifier, user.tuafStudentId);
-          const r = await req.query(`
-            SELECT TOP 1 Dienthoai_canhan, Dienthoai_canhan2, Dien_thoai_NR, Email, EmailTruong, Ma_lop
-            FROM STU_HoSoSinhVien
-            WHERE ID_sv = @idSv
-          `);
+          const r = await req.query(`${querySql} WHERE sv.ID_sv = @idSv`);
           row = r.recordset?.[0] || null;
         }
         if (!row) {
           const req2 = pool.request();
           req2.input('maSv', sql.NVarChar(50), username);
-          const r2 = await req2.query(`
-            SELECT TOP 1 Dienthoai_canhan, Dienthoai_canhan2, Dien_thoai_NR, Email, EmailTruong, Ma_lop
-            FROM STU_HoSoSinhVien
-            WHERE UPPER(Ma_sv) = UPPER(@maSv)
-          `);
+          const r2 = await req2.query(`${querySql} WHERE UPPER(sv.Ma_sv) = UPPER(@maSv)`);
           row = r2.recordset?.[0] || null;
         }
         if (row) {
+          if (row.Ho_ten) profile.fullName = String(row.Ho_ten).trim();
+          if (row.Ma_sv) profile.studentCode = String(row.Ma_sv).trim();
           const dbPhone = String(
             row.Dienthoai_canhan || row.Dienthoai_canhan2 || row.Dien_thoai_NR || ''
           ).trim();
-          const dbEmail = String(row.Email || row.EmailTruong || '').trim();
-          const dbClass = String(row.Ma_lop || '').trim();
-          if (!phone && dbPhone) phone = dbPhone;
-          if (!email && dbEmail) email = dbEmail;
-          if ((!className || className === 'Chua cap nhat') && dbClass) className = dbClass;
+          if (dbPhone) profile.phone = dbPhone;
+          const dbSchoolEmail = String(row.EmailTruong || '').trim();
+          const dbPersonalEmail = String(row.Email || '').trim();
+          profile.schoolEmail =
+            dbSchoolEmail ||
+            (dbPersonalEmail.toLowerCase().endsWith('@tuaf.edu.vn') ? dbPersonalEmail : '') ||
+            buildDefaultSchoolEmail(profile.studentCode);
+          profile.personalEmail =
+            dbPersonalEmail && dbPersonalEmail.toLowerCase() !== profile.schoolEmail.toLowerCase()
+              ? dbPersonalEmail
+              : '';
+          // Ưu tiên email trường cho sinh viên (dùng LMS & nhận thông báo chính thức)
+          profile.email = profile.schoolEmail || dbPersonalEmail || profile.email;
+
+          const dbClass = String(row.Ten_lop || row.Ma_lop || '').trim();
+          if (dbClass) profile.className = dbClass;
+          if (row.Ngay_sinh) profile.dob = formatStudentDob(row.Ngay_sinh);
+          if (row.ID_gioi_tinh != null) {
+            profile.gender = Number(row.ID_gioi_tinh) === 1 ? 'Nữ' : 'Nam';
+          }
+          if (row.CMND) profile.idCard = String(row.CMND).trim();
+          if (row.Khoa_hoc != null) profile.cohort = Number(row.Khoa_hoc) || null;
+          if (row.ID_he != null) profile.heId = Number(row.ID_he);
+          if (row.Ten_he) profile.educationSystem = String(row.Ten_he).trim();
+          if (row.Ten_nganh) profile.majorName = String(row.Ten_nganh).trim();
+          if (row.Chuyen_nganh) profile.specializationName = String(row.Chuyen_nganh).trim();
+          if (row.Ten_khoa) profile.facultyName = String(row.Ten_khoa).trim();
         }
       }
     } catch (_err) {
@@ -274,8 +382,15 @@ async function resolveStudentContactFromDb(user) {
     }
   }
 
-  // Fallback từ hồ sơ Một cửa gần nhất của sinh viên trong PostgreSQL
-  if ((!phone || !email) && (user.id || username)) {
+  if (!profile.schoolEmail && user.role === 'student' && profile.studentCode) {
+    profile.schoolEmail = buildDefaultSchoolEmail(profile.studentCode);
+  }
+  if (!profile.email && profile.schoolEmail) {
+    profile.email = profile.schoolEmail;
+  }
+
+  // Fallback SĐT / Lớp từ hồ sơ Một cửa gần nhất của sinh viên trong PostgreSQL
+  if ((!profile.phone || !profile.email || !profile.className) && (user.id || username)) {
     try {
       const latestReq = await ServiceRequest.findOne({
         where: {
@@ -287,16 +402,17 @@ async function resolveStudentContactFromDb(user) {
         order: [['createdAt', 'DESC']],
       });
       if (latestReq) {
-        if (!phone && latestReq.studentPhone) phone = String(latestReq.studentPhone).trim();
-        if (!email && latestReq.studentEmail) email = String(latestReq.studentEmail).trim();
-        if (!className && latestReq.studentClass) className = String(latestReq.studentClass).trim();
+        if (!profile.phone && latestReq.studentPhone) profile.phone = String(latestReq.studentPhone).trim();
+        if (!profile.email && latestReq.studentEmail) profile.email = String(latestReq.studentEmail).trim();
+        if (!profile.className && latestReq.studentClass) profile.className = String(latestReq.studentClass).trim();
+        if (!profile.facultyName && latestReq.studentFaculty) profile.facultyName = String(latestReq.studentFaculty).trim();
       }
     } catch (_err) {
       // Ignore
     }
   }
 
-  return { phone, email, className };
+  return profile;
 }
 
 /**
@@ -431,7 +547,7 @@ router.get('/', optionalAuth, async (req, res) => {
     res.json({
       success: true,
       data: services.map(normalizeServicePayload),
-      ...(studentContact ? { studentContact } : {}),
+      ...(studentContact ? { studentContact, studentProfile: studentContact } : {}),
     });
   } catch (error) {
     console.error('❌ [OneStop] GET /api/services error:', error.message);
@@ -623,12 +739,18 @@ router.post('/requests', optionalAuth, async (req, res) => {
     let finalEmail = String(studentEmail || req.user?.email || '').trim();
     let resolvedClass = String(req.user?.className || studentClass || '').trim();
 
-    if (req.user && (!finalPhone || !finalEmail || !resolvedClass || resolvedClass === 'Chua cap nhat')) {
-      const dbContact = await resolveStudentContactFromDb(req.user);
-      if (!finalPhone && dbContact.phone) finalPhone = dbContact.phone;
-      if (!finalEmail && dbContact.email) finalEmail = dbContact.email;
-      if ((!resolvedClass || resolvedClass === 'Chua cap nhat') && dbContact.className) {
-        resolvedClass = dbContact.className;
+    let dbProfile = null;
+    if (req.user) {
+      dbProfile = await resolveStudentContactFromDb(req.user);
+      if (!finalPhone && dbProfile.phone) finalPhone = dbProfile.phone;
+      if (!finalEmail && (dbProfile.schoolEmail || dbProfile.email)) {
+        finalEmail = dbProfile.schoolEmail || dbProfile.email;
+      }
+      if ((!resolvedClass || resolvedClass === 'Chua cap nhat') && dbProfile.className) {
+        resolvedClass = dbProfile.className;
+      }
+      if (!finalNationalId && dbProfile.idCard) {
+        finalNationalId = dbProfile.idCard;
       }
     }
 
@@ -662,13 +784,34 @@ router.post('/requests', optionalAuth, async (req, res) => {
       });
     }
 
-    // 4. Kiểm tra các trường bắt buộc trong formSchema (bỏ qua graduationYear vì SV đang học)
+    // 4. Chuẩn hóa danh sách môn thi (nếu có nhiều môn trong đơn Hoãn thi / Thi ghép) & kiểm tra các trường bắt buộc
+    const selectedExams = sanitizeSelectedExams(formData?.selectedExams);
+    const effectiveFormData = { ...(formData && typeof formData === 'object' ? formData : {}) };
+    if (selectedExams.length > 0) {
+      if (!effectiveFormData.courseName) {
+        effectiveFormData.courseName = selectedExams
+          .map((e) => (e.courseCode ? `${e.courseName} (${e.courseCode})` : e.courseName))
+          .join('; ');
+      }
+      if (!effectiveFormData.courseCode) {
+        effectiveFormData.courseCode = selectedExams.map((e) => e.courseCode).filter(Boolean).join(', ');
+      }
+      if (!effectiveFormData.examDate) {
+        const dates = selectedExams.map((e) => e.examDate || e.examBatchName).filter(Boolean);
+        effectiveFormData.examDate = dates.join('; ') || 'Theo lịch thi hiện hành';
+      }
+      if (!effectiveFormData.examBatchName) {
+        const batches = Array.from(new Set(selectedExams.map((e) => e.examBatchName).filter(Boolean)));
+        effectiveFormData.examBatchName = batches.join('; ') || 'Đợt thi sắp tới';
+      }
+    }
+
     const schemaFields = Array.isArray(service.formSchema) ? service.formSchema : [];
     const sanitizedFormData = {};
     for (const field of schemaFields) {
       const fieldName = field.name || field.key;
       if (fieldName === 'graduationYear') continue;
-      const val = formData ? (formData[fieldName] ?? formData[field.key]) : undefined;
+      const val = effectiveFormData[fieldName] ?? effectiveFormData[field.key];
       if (field.required && (val === undefined || val === null || String(val).trim() === '')) {
         return res.status(400).json({
           success: false,
@@ -678,6 +821,25 @@ router.post('/requests', optionalAuth, async (req, res) => {
       if (val !== undefined && fieldName) {
         sanitizedFormData[fieldName] = val;
       }
+    }
+
+    if (selectedExams.length > 0) {
+      sanitizedFormData.selectedExams = selectedExams;
+      sanitizedFormData.examCount = selectedExams.length;
+    }
+    if (dbProfile) {
+      sanitizedFormData.studentProfile = {
+        dob: dbProfile.dob || '',
+        gender: dbProfile.gender || '',
+        idCard: dbProfile.idCard || '',
+        cohort: dbProfile.cohort || null,
+        educationSystem: dbProfile.educationSystem || '',
+        majorName: dbProfile.majorName || '',
+        specializationName: dbProfile.specializationName || '',
+        facultyName: dbProfile.facultyName || '',
+        schoolEmail: dbProfile.schoolEmail || finalEmail || '',
+        personalEmail: dbProfile.personalEmail || '',
+      };
     }
 
     // Bảo toàn thêm các ghi chú bổ sung nếu có
@@ -768,8 +930,8 @@ router.post('/requests', optionalAuth, async (req, res) => {
       }
     }
 
-    // Tự động lấy tên Khoa từ SQL Server nếu SV chưa có trường department
-    let resolvedFaculty = String(req.user?.department || studentFaculty || '').trim();
+    // Tự động lấy tên Khoa từ hồ sơ đầy đủ hoặc SQL Server
+    let resolvedFaculty = String(dbProfile?.facultyName || req.user?.department || studentFaculty || '').trim();
     if (!resolvedFaculty && req.user?.tuafStudentId) {
       try {
         const pool = await getPool();
@@ -854,43 +1016,13 @@ router.post('/requests', optionalAuth, async (req, res) => {
           : `Nộp hồ sơ trực tuyến #${requestCode}${studentSignatureUrl ? ' (đã gắn chữ ký điện tử SV)' : ''}`,
     });
 
-    // 8. Định tuyến thông báo theo đúng cấp duyệt hiện tại
-    if (initialStatus === 'pending_gvcn' && resolvedClass) {
-      // Tìm GVCN của lớp để bắn Push xin chữ ký
-      try {
-        const pool = await getPool();
-        const { sql } = require('../services/namvietConnector');
-        const gvcnRes = await pool.request()
-          .input('cls', sql.NVarChar(100), resolvedClass)
-          .query(`
-            SELECT TOP 1 gv.Id_cb
-            FROM STU_GiaoVienChuNghiem gv
-            JOIN STU_Lop l ON gv.ID_lop = l.ID_lop
-            WHERE l.Ten_lop = @cls OR l.Ma_lop = @cls
-            ORDER BY gv.Nam_hoc DESC
-          `);
-        const gvcnIdCb = gvcnRes.recordset?.[0]?.Id_cb;
-        if (gvcnIdCb) {
-          const gvcnUser = await User.findOne({
-            where: { role: { [Op.in]: ['lecturer', 'inspector'] }, tuafStudentId: { [Op.iLike]: String(gvcnIdCb) } },
-          });
-          if (gvcnUser) {
-            await enqueueUserPush({
-              userId: gvcnUser.id,
-              dedupeKey: `onestop:sign_gvcn:${requestCode}`,
-              title: `✍️ Đơn Một cửa chờ GVCN ký #${requestCode}`,
-              body: `SV ${finalFullName} (${resolvedClass}) gửi xin chữ ký thủ tục "${service.name}".`,
-              data: { requestId: created.id, requestCode, action: 'gvcn_sign' },
-            });
-          }
-        }
-      } catch (e) {
-        console.warn('⚠️ [OneStop] Không thể gửi Push xin chữ ký GVCN:', e.message);
-      }
+    // 8. Định tuyến thông báo 2 kênh (App Push + Email @tuaf.edu.vn) theo đúng cấp duyệt hiện tại
+    if (initialStatus === 'pending_gvcn') {
+      await notifyGvcnForRequest(created, service);
     } else if (initialStatus === 'pending_faculty') {
       await notifyFacultyLeadersForRequest(created, service);
     } else if (initialStatus === 'submitted') {
-      await notifyNewRequest(created, service);
+      await notifyDepartmentStaffForRequest(created, service);
     }
 
     const fullRequest = await ServiceRequest.findByPk(created.id, {
@@ -958,6 +1090,7 @@ router.get('/my-requests', authMiddleware, async (req, res) => {
       success: true,
       data: enriched,
       studentContact,
+      studentProfile: studentContact,
     });
   } catch (error) {
     console.error('❌ [OneStop] GET /my-requests error:', error.message);
@@ -1539,7 +1672,65 @@ router.post(
 );
 
 /**
- * Helper: Gửi Push Notification cho Ban Chủ nhiệm Khoa khi có hồ sơ chuyển sang trạng thái chờ Khoa ký (pending_faculty)
+ * Helper: Gửi thông báo 2 kênh (App Push + Email @tuaf.edu.vn) cho GVCN khi có đơn chờ ký (pending_gvcn)
+ */
+async function notifyGvcnForRequest(requestRow, service) {
+  try {
+    const className = String(requestRow?.studentClass || '').trim();
+    if (!className) return { pushSent: 0, emailSent: false };
+    const pool = await getPool().catch(() => null);
+    if (!pool) return { pushSent: 0, emailSent: false };
+
+    const { sql } = require('../services/namvietConnector');
+    const gvcnRes = await pool.request()
+      .input('cls', sql.NVarChar(100), className)
+      .query(`
+        SELECT TOP 1 gv.Id_cb, cb.Ho_ten, cb.Ma_cb, cb.Email
+        FROM STU_GiaoVienChuNghiem gv
+        JOIN STU_Lop l ON gv.ID_lop = l.ID_lop
+        LEFT JOIN HR_LYLICH cb ON gv.Id_cb = cb.ID_cb
+        WHERE l.Ten_lop = @cls OR l.Ma_lop = @cls
+        ORDER BY gv.Nam_hoc DESC
+      `);
+    const gvRow = gvcnRes.recordset?.[0];
+    if (!gvRow) return { pushSent: 0, emailSent: false };
+
+    const userIds = [];
+    const emails = [];
+    if (gvRow.Email && String(gvRow.Email).includes('@')) {
+      emails.push(String(gvRow.Email).trim());
+    }
+
+    const userOr = [];
+    if (gvRow.Id_cb) userOr.push({ tuafStudentId: { [Op.iLike]: String(gvRow.Id_cb) } });
+    if (gvRow.Ma_cb) userOr.push({ username: { [Op.iLike]: String(gvRow.Ma_cb).trim() } });
+    if (userOr.length > 0) {
+      const gvUsers = await User.findAll({
+        where: { role: { [Op.in]: ['lecturer', 'inspector'] }, [Op.or]: userOr },
+      });
+      for (const u of gvUsers) {
+        userIds.push(u.id);
+        if (u.email && u.email.includes('@')) emails.push(u.email.trim());
+      }
+    }
+
+    return await notifyApprovalStepPending({
+      recipientUserIds: userIds,
+      recipientEmails: emails,
+      recipientName: gvRow.Ho_ten || 'Giáo viên chủ nhiệm',
+      roleLabel: 'GVCN',
+      action: 'gvcn_sign',
+      request: requestRow,
+      service,
+    });
+  } catch (err) {
+    console.warn('⚠️ [OneStop] Lỗi gửi thông báo GVCN:', err.message);
+    return { pushSent: 0, emailSent: false };
+  }
+}
+
+/**
+ * Helper: Gửi thông báo 2 kênh (App Push + Email @tuaf.edu.vn) cho Ban Chủ nhiệm Khoa khi có hồ sơ chờ Khoa ký
  */
 async function notifyFacultyLeadersForRequest(requestRow, service) {
   try {
@@ -1547,26 +1738,83 @@ async function notifyFacultyLeadersForRequest(requestRow, service) {
     const matching = allLeaders.filter((l) =>
       isFacultyLeaderAuthorizedForFaculty([l], requestRow.studentFaculty)
     );
+    const userIds = [];
+    const emails = [];
+    const names = [];
+
     for (const leader of matching) {
+      if (leader.leaderFullName) names.push(leader.leaderFullName);
+      if (leader.leaderEmail && leader.leaderEmail.includes('@')) {
+        emails.push(leader.leaderEmail.trim());
+      }
       let targetUserId = leader.leaderUserId;
+      let matchedUser = null;
       if (!targetUserId && leader.leaderUsername) {
-        const u = await User.findOne({
+        matchedUser = await User.findOne({
           where: { username: { [Op.iLike]: leader.leaderUsername } },
         });
-        if (u) targetUserId = u.id;
+        if (matchedUser) targetUserId = matchedUser.id;
       }
-      if (targetUserId) {
-        await enqueueUserPush({
-          userId: targetUserId,
-          dedupeKey: `onestop:sign_faculty:${requestRow.requestCode}:${targetUserId}`,
-          title: `✍️ Đơn Một cửa chờ BCN Khoa ký #${requestRow.requestCode}`,
-          body: `SV ${requestRow.studentFullName} (${requestRow.studentClass || ''}) — ${requestRow.serviceName || service?.name}.`,
-          data: { requestId: requestRow.id, requestCode: requestRow.requestCode, action: 'faculty_sign' },
-        });
+      if (targetUserId) userIds.push(targetUserId);
+      if (matchedUser?.email && matchedUser.email.includes('@')) {
+        emails.push(matchedUser.email.trim());
+      }
+      // Tra thêm email từ HR_LYLICH nếu FacultyLeader chưa cấu hình email
+      if (!leader.leaderEmail && leader.leaderUsername) {
+        try {
+          const pool = await getPool().catch(() => null);
+          if (pool) {
+            const { sql } = require('../services/namvietConnector');
+            const r = await pool.request()
+              .input('maCb', sql.NVarChar(50), String(leader.leaderUsername).trim())
+              .query(`SELECT TOP 1 Email FROM HR_LYLICH WHERE UPPER(Ma_cb) = UPPER(@maCb)`);
+            const hrEmail = r.recordset?.[0]?.Email;
+            if (hrEmail && String(hrEmail).includes('@')) emails.push(String(hrEmail).trim());
+          }
+        } catch (_e) {}
       }
     }
+
+    return await notifyApprovalStepPending({
+      recipientUserIds: userIds,
+      recipientEmails: emails,
+      recipientName: names.length > 0 ? names.join(', ') : `Ban Chủ nhiệm Khoa ${requestRow.studentFaculty || ''}`.trim(),
+      roleLabel: 'Ban Chủ nhiệm Khoa',
+      action: 'faculty_sign',
+      request: requestRow,
+      service,
+    });
   } catch (err) {
-    console.warn('⚠️ [OneStop] Lỗi gửi Push BCN Khoa:', err.message);
+    console.warn('⚠️ [OneStop] Lỗi gửi thông báo BCN Khoa:', err.message);
+    return { pushSent: 0, emailSent: false };
+  }
+}
+
+/**
+ * Helper: Gửi thông báo 2 kênh (App Push tới mọi cán bộ phụ trách + Email Phòng Đào tạo/CTSV)
+ */
+async function notifyDepartmentStaffForRequest(requestRow, service) {
+  try {
+    const extraStaffUserIds = [];
+    const extraStaffEmails = [];
+    const assignedUsernames = parseAssigneeUsernames(service?.assigneeUsername || '');
+    if (assignedUsernames.length > 0) {
+      const staffUsers = await User.findAll({
+        where: {
+          [Op.or]: assignedUsernames.map((uname) => ({ username: { [Op.iLike]: uname } })),
+        },
+      });
+      for (const u of staffUsers) {
+        extraStaffUserIds.push(u.id);
+        if (u.email && u.email.includes('@')) extraStaffEmails.push(u.email.trim());
+      }
+    }
+    if (service?.leaderEmail && service.leaderEmail.includes('@')) {
+      extraStaffEmails.push(service.leaderEmail.trim());
+    }
+    await notifyNewRequest(requestRow, service, { extraStaffUserIds, extraStaffEmails });
+  } catch (err) {
+    console.warn('⚠️ [OneStop] Lỗi gửi thông báo Phòng ban:', err.message);
   }
 }
 
@@ -1694,6 +1942,33 @@ router.get('/deferred-exams/opportunities', authMiddleware, async (req, res) => 
 });
 
 /**
+ * GET /api/services/exam-context
+ * Tải ngữ cảnh 2 Tab cho dịch vụ Xin hoãn thi & Đăng ký thi ghép (lịch thi sắp tới + môn đã hoãn + đợt thi sắp mở)
+ */
+router.get('/exam-context', authMiddleware, async (req, res) => {
+  try {
+    if (req.user.role !== 'student') {
+      return res.json({
+        success: true,
+        data: { deferrableExams: [], deferredCourses: [], upcomingBatches: [] },
+      });
+    }
+    const studentProfile = await resolveStudentContactFromDb(req.user);
+    const context = await getStudentExamOneStopContext(req.user, { studentProfile });
+    return res.json({
+      success: true,
+      data: context,
+      studentProfile,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: 'Không thể tải danh sách lịch thi & đợt thi sắp mở!',
+    });
+  }
+});
+
+/**
  * POST /api/services/homeroom/:idLop/requests/:requestId/sign
  * GVCN ký duyệt (hoặc từ chối) đơn Một cửa của sinh viên lớp mình -> chuyển sang BCN Khoa hoặc Cán bộ phòng
  */
@@ -1803,9 +2078,18 @@ router.post(
       if (nextStatus === 'pending_faculty') {
         await notifyFacultyLeadersForRequest(requestRow, requestRow.service);
       } else if (nextStatus === 'submitted') {
-        await notifyNewRequest(requestRow, requestRow.service);
+        await notifyDepartmentStaffForRequest(requestRow, requestRow.service);
       }
-      await notifyStudentStatusUpdate(requestRow, requestRow.service, requestRow.homeroomNote);
+      await notifyStudentStatusUpdate(requestRow, {
+        title: approved
+          ? `✅ GVCN đã ký xác nhận hồ sơ #${requestRow.requestCode}`
+          : `❌ GVCN từ chối hồ sơ #${requestRow.requestCode}`,
+        body: approved
+          ? nextStatus === 'pending_faculty'
+            ? `GVCN ${teacherName} đã ký xác nhận đơn "${requestRow.serviceName}" và chuyển tới Ban Chủ nhiệm Khoa phê duyệt.`
+            : `GVCN ${teacherName} đã ký xác nhận đơn "${requestRow.serviceName}" và chuyển tới ${requestRow.assignedDepartment} xử lý.`
+          : `GVCN ${teacherName} đã từ chối đơn "${requestRow.serviceName}". Lý do: ${requestRow.homeroomNote}`,
+      });
 
       return res.json({
         success: true,
@@ -2005,9 +2289,16 @@ router.post('/faculty/requests/:requestId/sign', authMiddleware, async (req, res
     });
 
     if (nextStatus === 'submitted') {
-      await notifyNewRequest(requestRow, requestRow.service);
+      await notifyDepartmentStaffForRequest(requestRow, requestRow.service);
     }
-    await notifyStudentStatusUpdate(requestRow, requestRow.service, requestRow.facultyNote);
+    await notifyStudentStatusUpdate(requestRow, {
+      title: approved
+        ? `✅ Ban Chủ nhiệm Khoa đã ký duyệt #${requestRow.requestCode}`
+        : `❌ Ban Chủ nhiệm Khoa từ chối hồ sơ #${requestRow.requestCode}`,
+      body: approved
+        ? `Ban Chủ nhiệm Khoa (${leaderName}) đã ký phê duyệt đơn "${requestRow.serviceName}" và chuyển tới Phòng Đào tạo / đơn vị chuyên môn giải quyết.`
+        : `Ban Chủ nhiệm Khoa (${leaderName}) đã từ chối đơn "${requestRow.serviceName}". Lý do: ${requestRow.facultyNote}`,
+    });
 
     return res.json({
       success: true,

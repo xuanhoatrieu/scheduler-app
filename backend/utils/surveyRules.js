@@ -281,19 +281,9 @@ function evaluateResponseQuality({ answers = [], questions = [], durationSeconds
       ? Math.round((scoredValues.reduce((s, v) => s + v, 0) / scoredValues.length) * 100) / 100
       : null;
 
-  let qualityFlag = 'valid';
-  const dur = durationSeconds != null && Number.isFinite(Number(durationSeconds)) ? Number(durationSeconds) : null;
-  const uniqueScores = new Set(scoredValues);
-
-  if (scoredValues.length >= 8 && dur !== null && dur > 0 && dur < 8) {
-    qualityFlag = 'suspect_fast';
-  } else if (scoredValues.length >= 8 && uniqueScores.size === 1 && (dur === null || dur < 20)) {
-    qualityFlag = 'suspect_straightline';
-  }
-
   return {
     avgScore,
-    qualityFlag,
+    qualityFlag: 'valid',
     normalizedAnswers,
     missingRequiredCodes,
     scoredCount: scoredValues.length

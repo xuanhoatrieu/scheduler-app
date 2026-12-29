@@ -1268,11 +1268,38 @@ export default function HomeroomScreen({ user }) {
               </TouchableOpacity>
             </View>
 
-            <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary, marginBottom: 6 }}>
-              Thủ tục: {selectedOneStopReq?.service?.name}
+            <Text style={{ fontSize: 13, fontWeight: '700', color: Colors.textPrimary, marginBottom: 4 }}>
+              Thủ tục: {selectedOneStopReq?.service?.name || selectedOneStopReq?.serviceName}
             </Text>
+            {(selectedOneStopReq?.studentPhone || selectedOneStopReq?.studentEmail) ? (
+              <Text style={{ fontSize: 12, color: Colors.textSecondary, marginBottom: 6 }}>
+                📞 {selectedOneStopReq?.studentPhone || '—'} • ✉️ {selectedOneStopReq?.studentEmail || '—'}
+              </Text>
+            ) : null}
+            {Array.isArray(selectedOneStopReq?.formData?.selectedExams) &&
+              selectedOneStopReq.formData.selectedExams.length > 0 && (
+                <View style={{ marginBottom: 10, padding: 10, backgroundColor: '#f8fafc', borderRadius: 10, borderWidth: 1, borderColor: '#cbd5e1' }}>
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f172a', marginBottom: 4 }}>
+                    📚 Danh sách môn trong đơn ({selectedOneStopReq.formData.selectedExams.length} môn):
+                  </Text>
+                  {selectedOneStopReq.formData.selectedExams.map((ex, i) => (
+                    <Text key={i} style={{ fontSize: 12, color: '#334155', marginBottom: 3 }}>
+                      {i + 1}. <Text style={{ fontWeight: '700' }}>{ex.courseName}</Text>
+                      {ex.courseCode ? ` (${ex.courseCode})` : ''}
+                      {ex.examBatchName ? ` — ${ex.examBatchName}` : ''}
+                      {ex.examDate ? ` • ${ex.examDate}` : ''}
+                      {ex.examPeriod ? ` (${ex.examPeriod})` : ''}
+                    </Text>
+                  ))}
+                  {selectedOneStopReq?.formData?.reason ? (
+                    <Text style={{ fontSize: 12, color: '#9a3412', marginTop: 2 }}>
+                      Lý do: {selectedOneStopReq.formData.reason}
+                    </Text>
+                  ) : null}
+                </View>
+              )}
             <Text style={{ fontSize: 12, color: Colors.textSecondary, marginBottom: 10 }}>
-              Ý kiến xác nhận của GVCN sẽ được đính kèm trực tiếp vào hồ sơ để chuyên viên phòng ban phụ trách ({selectedOneStopReq?.service?.department}) căn cứ giải quyết.
+              Ý kiến xác nhận của GVCN sẽ được đính kèm trực tiếp vào hồ sơ để BCN Khoa &amp; Phòng Đào tạo căn cứ giải quyết.
             </Text>
 
             <TextInput

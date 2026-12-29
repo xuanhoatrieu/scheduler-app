@@ -29,7 +29,7 @@ const ENFORCEMENT_LABELS = {
   none: { label: 'Tự nguyện', color: '#475569', bg: '#f1f5f9' },
 };
 
-export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
+export default function SurveyScreen({ user, onBack, onSurveyCompleted, embedded = false }) {
   const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -175,7 +175,7 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
       if (typeof onSurveyCompleted === 'function') {
         onSurveyCompleted(res.data);
       }
-      Alert.alert('Cảm ơn bạn!', res.message || 'Đã ghi nhận phiếu khảo sát ẩn danh thành công.');
+      Alert.alert('Cảm ơn bạn!', res.message || 'Đã gửi phiếu khảo sát thành công.');
     } finally {
       setSubmitting(false);
     }
@@ -206,9 +206,13 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
     : 0;
   const totalQuestions = activeTask?.questions?.length || 0;
 
+  const hasTextQuestions = (activeTask?.questions || []).some((q) => q.questionType === 'text');
+  const RootContainer = embedded ? View : SafeAreaView;
+  const rootProps = embedded ? { style: styles.container } : { style: styles.container, edges: ['top'] };
+
   if (activeTask) {
     return (
-      <SafeAreaView style={styles.container} edges={['top']}>
+      <RootContainer {...rootProps}>
         <View style={styles.header}>
           <TouchableOpacity onPress={() => setActiveTask(null)} style={styles.backBtn}>
             <Ionicons name="arrow-back" size={22} color={Colors.textPrimary} />
@@ -218,7 +222,7 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
               {activeTask?.target?.targetName || 'Phiếu khảo sát'}
             </Text>
             <Text style={styles.headerSub} numberOfLines={1}>
-              Đã trả lời {answeredCount}/{totalQuestions} câu • Ẩn danh tuyệt đối
+              Đã trả lời {answeredCount}/{totalQuestions} câu
             </Text>
           </View>
         </View>
@@ -358,21 +362,23 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
               );
             })}
 
-            {/* OPEN FEEDBACK */}
-            <View style={styles.questionCard}>
-              <Text style={styles.questionText}>Ý kiến đóng góp / Đề xuất cải tiến thêm (tùy chọn)</Text>
-              <TextInput
-                style={styles.textArea}
-                multiline
-                placeholder="Góp ý mang tính xây dựng của bạn hoàn toàn ẩn danh..."
-                placeholderTextColor={Colors.textMuted}
-                value={openFeedback}
-                onChangeText={setOpenFeedback}
-              />
-            </View>
+            {/* OPEN FEEDBACK — chỉ hiển thị khi mẫu phiếu chưa có câu hỏi tự luận */}
+            {!hasTextQuestions && (
+              <View style={styles.questionCard}>
+                <Text style={styles.questionText}>Ý kiến đóng góp thêm (không bắt buộc)</Text>
+                <TextInput
+                  style={styles.textArea}
+                  multiline
+                  placeholder="Nhập ý kiến đóng góp..."
+                  placeholderTextColor={Colors.textMuted}
+                  value={openFeedback}
+                  onChangeText={setOpenFeedback}
+                />
+              </View>
+            )}
           </ScrollView>
 
-          <View style={[styles.submitBar, { paddingBottom: Math.max(insets.bottom, 14) }]}>
+          <View style={[styles.submitBar, { paddingBottom: embedded ? 14 : Math.max(insets.bottom, 14) }]}>
             <TouchableOpacity
               style={[styles.submitBtn, submitting && { opacity: 0.6 }]}
               disabled={submitting}
@@ -380,42 +386,41 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
             >
               <Ionicons name="send" size={16} color="#fff" />
               <Text style={styles.submitBtnText}>
-                {submitting ? 'Đang gửi ẩn danh...' : 'Gửi Phiếu Khảo Sát'}
+                {submitting ? 'Đang gửi...' : 'Gửi Phiếu Khảo Sát'}
               </Text>
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
-      </SafeAreaView>
+      </RootContainer>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container} edges={['top']}>
-      {/* HEADER */}
-      <View style={styles.header}>
-        {onBack ? (
-          <TouchableOpacity onPress={onBack} style={styles.backBtn}>
-            <Ionicons name="arrow-back" size={22} color={Colors.textPrimary} />
-          </TouchableOpacity>
-        ) : null}
-        <View style={{ flex: 1 }}>
-          <Text style={styles.headerTitle}>Khảo Sát & Đánh Giá</Text>
-          <Text style={styles.headerSub} numberOfLines={1}>
-            Đối tượng: {profileLabel}
-          </Text>
-        </View>
-        {totalPending > 0 && (
-          <View style={styles.pendingPill}>
-            <Text style={styles.pendingPillText}>{totalPending} chưa làm</Text>
+    <RootContainer {...rootProps}>
+      {/* HEADER — chỉ hiển thị khi đứng độc lập (không lồng trong tab Điểm Số) */}
+      {!embedded && (
+        <View style={styles.header}>
+          {onBack ? (
+            <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+              <Ionicons name="arrow-back" size={22} color={Colors.textPrimary} />
+            </TouchableOpacity>
+          ) : null}
+          <View style={{ flex: 1 }}>
+            <Text style={styles.headerTitle}>Khảo Sát</Text>
           </View>
-        )}
-      </View>
+          {totalPending > 0 && (
+            <View style={styles.pendingPill}>
+              <Text style={styles.pendingPillText}>{totalPending} chưa làm</Text>
+            </View>
+          )}
+        </View>
+      )}
 
-      {/* ANONYMITY GUARANTEE BANNER */}
+      {/* PRIVACY NOTE */}
       <View style={styles.privacyBanner}>
-        <Ionicons name="shield-checkmark" size={18} color="#15803d" />
+        <Ionicons name="shield-checkmark" size={16} color="#15803d" />
         <Text style={styles.privacyText}>
-          <Text style={{ fontWeight: '800' }}>Ẩn danh tuyệt đối 2 lớp:</Text> Hệ thống chỉ ghi nhận trạng thái đã tham gia để mở khóa quyền xem điểm/tiện ích, hoàn toàn tách biệt với nội dung bạn đánh giá.
+          Thông tin người đánh giá được bảo mật, tách biệt với nội dung phiếu.
         </Text>
       </View>
 
@@ -522,7 +527,7 @@ export default function SurveyScreen({ user, onBack, onSurveyCompleted }) {
           <Text style={{ color: '#fff', marginTop: 8, fontWeight: '700' }}>Đang tải câu hỏi...</Text>
         </View>
       )}
-    </SafeAreaView>
+    </RootContainer>
   );
 }
 

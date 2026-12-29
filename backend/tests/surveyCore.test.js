@@ -93,7 +93,7 @@ test('surveyRules: lọc chặt ĐÚNG ĐỐI TƯỢNG & ĐÚNG HỆ ĐÀO TẠO
   assert.equal(isUserEligibleForCampaign(cb, campGV, now), false);
 });
 
-test('surveyRules: ẩn danh 2 lớp & phát hiện phiếu tích bừa (straightline / quá nhanh)', () => {
+test('surveyRules: tính điểm trung bình & đảm bảo payload kết quả tách biệt hoàn toàn danh tính cá nhân', () => {
   const questions = Array.from({ length: 10 }, (_, i) => ({
     id: `q-${i + 1}`,
     questionCode: `C${i + 1}`,
@@ -102,13 +102,10 @@ test('surveyRules: ẩn danh 2 lớp & phát hiện phiếu tích bừa (straigh
     isScored: true
   }));
 
-  const answersFast = questions.map((q) => ({ questionId: q.id, value: '5', score: 5 }));
-  const fastEval = evaluateResponseQuality({ answers: answersFast, questions, durationSeconds: 4 });
-  assert.equal(fastEval.qualityFlag, 'suspect_fast');
-  assert.equal(fastEval.avgScore, 5);
-
-  const straightEval = evaluateResponseQuality({ answers: answersFast, questions, durationSeconds: 15 });
-  assert.equal(straightEval.qualityFlag, 'suspect_straightline');
+  const uniformAnswers = questions.map((q) => ({ questionId: q.id, value: '5', score: 5 }));
+  const uniformEval = evaluateResponseQuality({ answers: uniformAnswers, questions, durationSeconds: 4 });
+  assert.equal(uniformEval.qualityFlag, 'valid');
+  assert.equal(uniformEval.avgScore, 5);
 
   const validAnswers = questions.map((q, idx) => ({ questionId: q.id, value: String(idx % 2 === 0 ? 4 : 5), score: idx % 2 === 0 ? 4 : 5 }));
   const validEval = evaluateResponseQuality({ answers: validAnswers, questions, durationSeconds: 45 });

@@ -60,26 +60,26 @@ const INITIAL_SERVICES = [
   },
   {
     code: 'DANG_KY_THI_GHEP',
-    name: 'Đơn đăng ký thi ghép / thi bổ sung (Sinh viên đã hoãn thi)',
-    department: 'KHAO_THI',
+    name: 'Đơn đăng ký thi ghép / thi bổ sung',
+    department: 'DAO_TAO',
     icon: 'calendar-outline',
     description:
-      'Đăng ký dự thi ghép cùng các lớp tổ chức thi trong đợt thi sắp tới dành cho sinh viên đã được duyệt hoãn thi học phần. Thông tin cá nhân và chữ ký điện tử được tự động chèn sẵn vào đơn.',
-    displayOrder: 2,
+      'Đăng ký dự thi ghép cùng các đợt thi sắp tới dành cho sinh viên đã được duyệt hoãn thi học phần (hỗ trợ chọn nhiều môn trên 1 đơn). Quy trình ký duyệt: SV → GVCN → BCN Khoa → Phòng Đào tạo.',
+    displayOrder: 3,
     slaHours: 48,
-    assigneeName: 'Chuyên viên Phòng Khảo thí & ĐBCL',
-    assigneeEmail: 'khaothi@tuaf.edu.vn',
-    assigneePhone: '0208.3855.333',
-    leaderName: 'Trưởng phòng Khảo thí & ĐBCL',
-    leaderEmail: 'truongphong.khaothi@tuaf.edu.vn',
+    assigneeName: 'Chuyên viên Phòng Đào tạo',
+    assigneeEmail: 'phongdaotao@tuaf.edu.vn',
+    assigneePhone: '0208.3855.222',
+    leaderName: 'Trưởng phòng Đào tạo',
+    leaderEmail: 'truongphong.daotao@tuaf.edu.vn',
     isPaid: false,
     feeAmount: 0,
     postalFeeAmount: 0,
     bankAccountInfo: DEFAULT_BANK_INFO,
     deliveryOptions: ['digital_pdf'],
-    pickupLocation: 'Phòng Khảo thí & ĐBCL (Nhà Trung tâm)',
+    pickupLocation: 'Phòng Đào tạo (Tầng 1 - Nhà Trung tâm)',
     formSchema: [
-      { name: 'courseName', key: 'courseName', label: 'Tên học phần đăng ký thi ghép', type: 'text', required: true },
+      { name: 'courseName', key: 'courseName', label: 'Danh sách học phần đăng ký thi ghép', type: 'text', required: true },
       { name: 'courseCode', key: 'courseCode', label: 'Mã học phần', type: 'text', required: false },
       { name: 'examBatchName', key: 'examBatchName', label: 'Đợt thi dự kiến thi ghép', type: 'text', required: true },
       { name: 'deferredReason', key: 'deferredReason', label: 'Ghi chú / Thông tin đợt hoãn thi trước đó', type: 'text', required: false },
@@ -87,7 +87,7 @@ const INITIAL_SERVICES = [
     requiresAttachment: 'none',
     attachmentGuide: '',
     allowAlumni: false,
-    approvalFlow: ['student'],
+    approvalFlow: ['student', 'gvcn', 'faculty'],
     isActive: true,
   },
   {
@@ -246,33 +246,34 @@ const INITIAL_SERVICES = [
   },
   {
     code: 'DON_HOAN_THI',
-    name: 'Đơn xin hoãn thi / dự thi bổ sung kết thúc học phần',
-    department: 'KHAO_THI',
+    name: 'Đơn xin hoãn thi kết thúc học phần',
+    department: 'DAO_TAO',
     icon: 'calendar-clear-outline',
     description:
-      'Giải quyết đơn xin hoãn thi kết thúc học phần vì lý do ốm đau nằm viện, tai nạn hoặc việc đặc biệt đột xuất có minh chứng.',
-    displayOrder: 6,
-    slaHours: 72,
-    assigneeName: 'Chuyên viên Phòng Khảo thí & ĐBCL',
-    assigneeEmail: 'khaothi@tuaf.edu.vn',
-    leaderName: 'Trưởng phòng Khảo thí & ĐBCL',
-    leaderEmail: 'truongphong.khaothi@tuaf.edu.vn',
+      'Xin hoãn thi một hoặc nhiều học phần có lịch thi sắp tới vì lý do ốm đau, trùng lịch hoặc sự việc đột xuất có minh chứng. Quy trình ký duyệt: SV → GVCN → BCN Khoa → Phòng Đào tạo.',
+    displayOrder: 2,
+    slaHours: 48,
+    assigneeName: 'Chuyên viên Phòng Đào tạo',
+    assigneeEmail: 'phongdaotao@tuaf.edu.vn',
+    assigneePhone: '0208.3855.222',
+    leaderName: 'Trưởng phòng Đào tạo',
+    leaderEmail: 'truongphong.daotao@tuaf.edu.vn',
     isPaid: false,
     feeAmount: 0,
     postalFeeAmount: 0,
     bankAccountInfo: DEFAULT_BANK_INFO,
     deliveryOptions: ['digital_pdf'],
-    pickupLocation: 'Phòng Khảo thí & ĐBCL (Nhà Trung tâm)',
+    pickupLocation: 'Phòng Đào tạo (Tầng 1 - Nhà Trung tâm)',
     formSchema: [
-      { name: 'courseName', key: 'courseName', label: 'Tên học phần & Mã học phần xin hoãn thi', type: 'text', required: true },
-      { name: 'examDate', key: 'examDate', label: 'Ngày thi theo lịch', type: 'text', required: true },
+      { name: 'courseName', key: 'courseName', label: 'Danh sách học phần xin hoãn thi', type: 'text', required: true },
+      { name: 'examDate', key: 'examDate', label: 'Ngày thi / Đợt thi theo lịch', type: 'text', required: true },
       { name: 'reason', key: 'reason', label: 'Lý do xin hoãn thi', type: 'text', required: true },
     ],
-    requiresAttachment: 'required',
-    attachmentGuide: 'Giấy ra viện, giấy xác nhận y tế hoặc minh chứng sự việc đột xuất.',
+    requiresAttachment: 'optional',
+    attachmentGuide: 'Ảnh chụp giấy ra viện, giấy xác nhận y tế hoặc minh chứng sự việc đột xuất.',
     allowAlumni: false,
     approvalFlow: ['student', 'gvcn', 'faculty'],
-    isActive: false,
+    isActive: true,
   },
   {
     code: 'PHUC_KHAO_BAI_THI',
@@ -480,6 +481,34 @@ async function seedInitialServices() {
           const tpl = INITIAL_SERVICES.find((s) => s.code === row.code);
           row.approvalFlow = tpl?.approvalFlow || ['student'];
           changed = true;
+        }
+        // Chuẩn hóa nghiệp vụ Hoãn thi & Thi ghép thuộc Phòng Đào tạo, luồng 3 cấp SV -> GVCN -> BCN Khoa -> Phòng Đào tạo
+        if (row.code === 'DON_HOAN_THI' || row.code === 'DANG_KY_THI_GHEP') {
+          const tpl = INITIAL_SERVICES.find((s) => s.code === row.code);
+          if (tpl) {
+            if (row.department !== 'DAO_TAO') {
+              row.department = 'DAO_TAO';
+              row.assigneeName = tpl.assigneeName;
+              row.assigneeEmail = tpl.assigneeEmail;
+              row.assigneePhone = tpl.assigneePhone;
+              row.leaderName = tpl.leaderName;
+              row.leaderEmail = tpl.leaderEmail;
+              row.pickupLocation = tpl.pickupLocation;
+              changed = true;
+            }
+            if (JSON.stringify(row.approvalFlow || []) !== JSON.stringify(['student', 'gvcn', 'faculty'])) {
+              row.approvalFlow = ['student', 'gvcn', 'faculty'];
+              changed = true;
+            }
+            if (!row.isActive) {
+              row.isActive = true;
+              changed = true;
+            }
+            if (row.code === 'DON_HOAN_THI' && row.requiresAttachment === 'required') {
+              row.requiresAttachment = 'optional';
+              changed = true;
+            }
+          }
         }
         if (changed) {
           await row.save();

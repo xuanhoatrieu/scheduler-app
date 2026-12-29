@@ -776,13 +776,20 @@ export const markAnnouncementRead = async (id) => {
 // PHÂN HỆ HÀNH CHÍNH MỘT CỬA SỐ (ONE-STOP SERVICE)
 // ═══════════════════════════════════════
 
-/** Lấy danh sách thủ tục Một cửa đang mở */
+/** Lấy danh sách thủ tục Một cửa đang mở (kèm hồ sơ đầy đủ SV từ CSDL TUAF) */
 export const getOneStopServices = async () => {
   try {
     const response = await api.get('/services');
     const data = response.data?.data || [];
+    const studentProfile = response.data?.studentProfile || response.data?.studentContact || null;
     await AsyncStorage.setItem('cached_onestop_services', JSON.stringify(data));
-    return { success: true, data, source: 'network' };
+    return {
+      success: true,
+      data,
+      studentContact: studentProfile,
+      studentProfile,
+      source: 'network',
+    };
   } catch (error) {
     const cached = await AsyncStorage.getItem('cached_onestop_services');
     if (cached) {
@@ -822,7 +829,13 @@ export const getMyOneStopRequests = async (status = '') => {
       params: status ? { status } : {},
     });
     const data = response.data?.data || [];
-    return { success: true, data };
+    const studentProfile = response.data?.studentProfile || response.data?.studentContact || null;
+    return {
+      success: true,
+      data,
+      studentContact: studentProfile,
+      studentProfile,
+    };
   } catch (error) {
     return {
       success: false,
@@ -1115,6 +1128,24 @@ export const getDeferredExamOpportunities = async () => {
     };
   } catch (error) {
     return { success: false, data: [], total: 0 };
+  }
+};
+
+/** Sinh viên: Tải ngữ cảnh 2 Tab cho dịch vụ Xin hoãn thi & Đăng ký thi ghép */
+export const getExamOneStopContext = async () => {
+  try {
+    const response = await api.get('/services/exam-context');
+    return {
+      success: true,
+      data: response.data?.data || { deferrableExams: [], deferredCourses: [], upcomingBatches: [] },
+      studentProfile: response.data?.studentProfile || null,
+    };
+  } catch (error) {
+    return {
+      success: false,
+      data: { deferrableExams: [], deferredCourses: [], upcomingBatches: [] },
+      studentProfile: null,
+    };
   }
 };
 

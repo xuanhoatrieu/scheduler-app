@@ -235,8 +235,8 @@ export default function LecturerUtilitiesScreen({ user, onNavigate }) {
             <View style={[styles.gridIconWrap, { backgroundColor: '#fef3c7' }]}>
               <Ionicons name="clipboard" size={24} color="#d97706" />
             </View>
-            <Text style={styles.gridTitle}>Khảo Sát & ĐBCL</Text>
-            <Text style={styles.gridDesc}>Đánh giá đơn vị phục vụ & ĐBCL</Text>
+            <Text style={styles.gridTitle}>Khảo Sát</Text>
+            <Text style={styles.gridDesc}>Đánh giá chất lượng &amp; dịch vụ</Text>
           </TouchableOpacity>
 
           {/* 5. XỬ LÝ MỘT CỬA SỐ & BCN KHOA KÝ DUYỆT */}

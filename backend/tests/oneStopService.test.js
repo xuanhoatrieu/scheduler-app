@@ -158,13 +158,21 @@ test('OneStop PDF & Verification: Tạo PDF hợp lệ và chống XSS trên tra
   assert.ok(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
 });
 
-test('OneStop Seeder: Chứa đủ 11 thủ tục hành chính (5 mở sẵn Giai đoạn 1 gồm Đăng ký thi ghép và 6 sẵn sàng cho Giai đoạn 2)', () => {
+test('OneStop Seeder: Chứa đủ 11 thủ tục (6 mở sẵn gồm Xin hoãn thi & Đăng ký thi ghép thuộc Phòng Đào tạo 3 cấp duyệt)', () => {
   assert.equal(INITIAL_SERVICES.length, 11);
   const activePhase1 = INITIAL_SERVICES.filter((s) => s.isActive);
   const inactivePhase2 = INITIAL_SERVICES.filter((s) => !s.isActive);
-  assert.equal(activePhase1.length, 5);
-  assert.equal(inactivePhase2.length, 6);
-  assert.ok(INITIAL_SERVICES.some((s) => s.code === 'DANG_KY_THI_GHEP' && s.isActive));
+  assert.equal(activePhase1.length, 6);
+  assert.equal(inactivePhase2.length, 5);
+
+  const deferSrv = INITIAL_SERVICES.find((s) => s.code === 'DON_HOAN_THI');
+  const makeupSrv = INITIAL_SERVICES.find((s) => s.code === 'DANG_KY_THI_GHEP');
+  assert.ok(deferSrv && deferSrv.isActive);
+  assert.ok(makeupSrv && makeupSrv.isActive);
+  assert.equal(deferSrv.department, 'DAO_TAO');
+  assert.equal(makeupSrv.department, 'DAO_TAO');
+  assert.deepEqual(deferSrv.approvalFlow, ['student', 'gvcn', 'faculty']);
+  assert.deepEqual(makeupSrv.approvalFlow, ['student', 'gvcn', 'faculty']);
 });
 
 test('OneStop RBAC: Phân quyền chính xác Giảng viên thường vs Chuyên viên phòng ban phụ trách thủ tục', () => {

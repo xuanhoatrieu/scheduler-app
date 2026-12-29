@@ -298,8 +298,7 @@
         style: 'padding:4px 8px;font-size:11px;',
         text: '📥 Excel',
         onclick: () => {
-          const exclude = $('srv-exclude-flagged')?.checked ? 'true' : 'false';
-          window.open(`/api/admin/surveys/campaigns/${c.id}/export?excludeFlagged=${exclude}`, '_blank');
+          window.open(`/api/admin/surveys/campaigns/${c.id}/export`, '_blank');
         }
       });
 
@@ -324,14 +323,12 @@
     const panel = $('srv-analytics-panel');
     if (!panel) return;
     panel.style.display = 'block';
-    const exclude = $('srv-exclude-flagged')?.checked ? 'true' : 'false';
     try {
-      const res = await apiJson(`/api/admin/surveys/campaigns/${campaignId}/analytics?excludeFlagged=${exclude}`);
+      const res = await apiJson(`/api/admin/surveys/campaigns/${campaignId}/analytics`);
       const d = res.data;
-      $('srv-analytics-title').textContent = `📊 Báo cáo Ẩn danh: ${d.campaign.title}`;
+      $('srv-analytics-title').textContent = `📊 Báo cáo Khảo sát: ${d.campaign.title}`;
       $('srv-stat-raw').textContent = String(d.summary.totalResponsesRaw);
-      $('srv-stat-flagged').textContent = String(d.summary.flaggedResponses);
-      $('srv-stat-analyzed').textContent = String(d.summary.analyzedResponses);
+      $('srv-stat-analyzed').textContent = String(d.summary.targetCount);
       $('srv-stat-avg').textContent = d.summary.overallAvgScore != null ? `${d.summary.overallAvgScore} / 5` : '—';
 
       const tBody = $('srv-analytics-targets-tbody');
@@ -461,13 +458,6 @@
         } catch (e) {
           toast('error', e.message);
         }
-      });
-    }
-
-    const chkFlagged = $('srv-exclude-flagged');
-    if (chkFlagged) {
-      chkFlagged.addEventListener('change', () => {
-        if (activeAnalyticsCampaignId) loadCampaignAnalyticsView(activeAnalyticsCampaignId);
       });
     }
 

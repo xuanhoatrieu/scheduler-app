@@ -127,7 +127,7 @@ surveyRouter.post('/campaigns/:id/submit', authMiddleware, async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: 'Cảm ơn bạn đã hoàn thành khảo sát! Kết quả được lưu ẩn danh tuyệt đối và quyền xem điểm/tiện ích đã được mở ngay.',
+      message: 'Cảm ơn bạn đã hoàn thành khảo sát! Quyền xem điểm và tiện ích đã được cập nhật.',
       data: result
     });
   } catch (err) {

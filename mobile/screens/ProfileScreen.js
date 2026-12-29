@@ -4,7 +4,6 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,8 +12,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import SignaturePadModal from '../components/SignaturePadModal';
-import SurveyScreen from './SurveyScreen';
-import { getMyPendingSurveys, getMySignature, syncHistory } from '../services/api';
+import { getMySignature, syncHistory } from '../services/api';
 import { Colors } from '../theme/colors';
 
 export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
@@ -22,18 +20,11 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
   const [syncResult, setSyncResult] = useState(null);
   const [mySignature, setMySignature] = useState(null);
   const [sigModalVisible, setSigModalVisible] = useState(false);
-  const [surveyModalVisible, setSurveyModalVisible] = useState(false);
-  const [pendingSurveysCount, setPendingSurveysCount] = useState(0);
 
   useEffect(() => {
     getMySignature().then((res) => {
       if (res.success && res.data) setMySignature(res.data);
     });
-    if (user?.role === 'student' || user?.role === 'lecturer') {
-      getMyPendingSurveys().then((res) => {
-        if (res.success && res.data) setPendingSurveysCount(Number(res.data.totalPendingCount) || 0);
-      });
-    }
   }, [user?.role]);
 
   const handleSyncHistory = async () => {
@@ -220,43 +211,6 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
           onSaved={(sig) => setMySignature(sig)}
         />
 
-        {/* Khảo sát & Đánh giá chất lượng (ĐH / SĐH / GV / CBVC) */}
-        {(user?.role === 'student' || user?.role === 'lecturer') && (
-          <View style={styles.actionSection}>
-            <Text style={styles.sectionTitle}>KHẢO SÁT &amp; ĐÁNH GIÁ CHẤT LƯỢNG</Text>
-            <TouchableOpacity
-              style={[styles.syncButton, { backgroundColor: '#d97706' }]}
-              onPress={() => setSurveyModalVisible(true)}
-              activeOpacity={0.8}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                <Ionicons name="clipboard-outline" size={20} color="#fff" />
-                <Text style={styles.syncButtonText}>
-                  {pendingSurveysCount > 0
-                    ? `Khảo sát đang mở (${pendingSurveysCount} phiếu chưa làm)`
-                    : 'Xem các đợt Khảo sát & ĐBCL'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        <Modal
-          visible={surveyModalVisible}
-          animationType="slide"
-          onRequestClose={() => setSurveyModalVisible(false)}
-        >
-          <SurveyScreen
-            user={user}
-            onBack={() => setSurveyModalVisible(false)}
-            onSurveyCompleted={() => {
-              getMyPendingSurveys().then((res) => {
-                if (res.success && res.data) setPendingSurveysCount(Number(res.data.totalPendingCount) || 0);
-              });
-            }}
-          />
-        </Modal>
-
         {/* Sync History Button - Chỉ hiển thị cho Sinh viên */}
         {user?.role === 'student' && (
         <View style={styles.actionSection}>
@@ -375,7 +329,7 @@ export default function ProfileScreen({ user, onLogout, onSwitchRole }) {
           <View style={styles.infoCard}>
             <View style={styles.infoCardRow}>
               <Text style={styles.infoCardLabel}>Phiên bản</Text>
-              <Text style={styles.infoCardValue}>1.3.0 (Build 45)</Text>
+              <Text style={styles.infoCardValue}>1.3.0 (Build 46)</Text>
             </View>
             <View style={styles.infoCardDivider} />
             <View style={styles.infoCardRow}>

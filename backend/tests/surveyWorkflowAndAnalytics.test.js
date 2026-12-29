@@ -188,22 +188,22 @@ test('surveyAnalyticsService: ngưỡng ẩn danh >= 5 phiếu, lọc phiếu đ
     SurveyResponse: { findAll: async () => responses }
   };
 
-  // Lọc bỏ phiếu đối phó (excludeFlagged = true)
-  const analytics = await getCampaignAnalytics('camp-1', { excludeFlagged: true, deps });
+  // Tổng hợp tất cả phiếu hợp lệ thu được & tuân thủ ngưỡng ẩn danh >= 5 phiếu
+  const analytics = await getCampaignAnalytics('camp-1', { deps });
   assert.equal(analytics.summary.totalResponsesRaw, 7);
-  assert.equal(analytics.summary.flaggedResponses, 1);
-  assert.equal(analytics.summary.analyzedResponses, 6);
+  assert.equal(analytics.summary.flaggedResponses, 0);
+  assert.equal(analytics.summary.analyzedResponses, 7);
 
   const pdt = analytics.targetStats.find((t) => t.targetKey === 'dept_5');
   const tv = analytics.targetStats.find((t) => t.targetKey === 'dept_9');
   assert.equal(pdt.anonymityProtected, false);
-  assert.equal(pdt.openFeedbacks.length, 5);
+  assert.equal(pdt.openFeedbacks.length, 6);
   // Thư viện mới có 1 phiếu (< 5) -> ẨN góp ý mở để bảo vệ danh tính!
   assert.equal(tv.anonymityProtected, true);
   assert.equal(tv.openFeedbacks.length, 0);
 
   // Xuất Excel .xlsx hợp lệ (ZIP signature PK)
-  const xlsx = await exportCampaignReportXlsx('camp-1', { excludeFlagged: true, deps });
+  const xlsx = await exportCampaignReportXlsx('camp-1', { deps });
   assert.ok(Buffer.isBuffer(xlsx.buffer));
   assert.equal(xlsx.buffer.slice(0, 2).toString('utf8'), 'PK');
   assert.ok(xlsx.filename.endsWith('.xlsx'));

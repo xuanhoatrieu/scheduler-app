@@ -2,15 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { getGradesAll, getMyPendingSurveys } from '../services/api';
 import { Colors, getGradeColor } from '../theme/colors';
 import CurriculumView from '../components/CurriculumView';
@@ -234,17 +233,22 @@ function resolveGraduationStandards(semesterGroups = [], serverStandards = null)
   };
 }
 
-export default function GradesScreen({ user }) {
+export default function GradesScreen({ user, route }) {
   const [semesterGroups, setSemesterGroups] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [expandedSemesters, setExpandedSemesters] = useState({});
-  const [activeTab, setActiveTab] = useState('grades'); // 'grades' | 'curriculum'
+  const [activeTab, setActiveTab] = useState(route?.params?.initialTab || 'grades'); // 'grades' | 'curriculum' | 'surveys'
   const [selectedYearFilter, setSelectedYearFilter] = useState('ALL');
   const [selectedSemFilter, setSelectedSemFilter] = useState('ALL');
   const [pendingSurveys, setPendingSurveys] = useState(null);
-  const [surveyModalVisible, setSurveyModalVisible] = useState(false);
+
+  useEffect(() => {
+    if (route?.params?.initialTab) {
+      setActiveTab(route.params.initialTab);
+    }
+  }, [route?.params?.initialTab]);
 
   const loadPendingSurveys = useCallback(async () => {
     const res = await getMyPendingSurveys();
@@ -616,7 +620,7 @@ export default function GradesScreen({ user }) {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.container} edges={['top']}>
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={Colors.primary} />
           <Text style={styles.loadingText}>Đang tải bảng điểm...</Text>
@@ -626,7 +630,7 @@ export default function GradesScreen({ user }) {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       <View style={styles.header}>
         <View>
           <Text style={styles.headerTitle}>Điểm Số</Text>
@@ -668,13 +672,43 @@ export default function GradesScreen({ user }) {
             color={activeTab === 'curriculum' ? Colors.textOnPrimary : Colors.textSecondary}
           />
           <Text style={[styles.segmentText, activeTab === 'curriculum' && styles.segmentTextActive]}>
-            Chương Trình ĐT
+            CTĐT
           </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.segmentBtn, activeTab === 'surveys' && styles.segmentBtnActive]}
+          onPress={() => setActiveTab('surveys')}
+          activeOpacity={0.8}
+        >
+          <Ionicons
+            name={activeTab === 'surveys' ? 'clipboard' : 'clipboard-outline'}
+            size={14}
+            color={activeTab === 'surveys' ? Colors.textOnPrimary : Colors.textSecondary}
+          />
+          <Text style={[styles.segmentText, activeTab === 'surveys' && styles.segmentTextActive]}>
+            Khảo Sát
+          </Text>
+          {(pendingSurveys?.totalPendingCount || 0) > 0 && (
+            <View style={[styles.segmentBadge, activeTab === 'surveys' && { backgroundColor: '#fff' }]}>
+              <Text style={[styles.segmentBadgeText, activeTab === 'surveys' && { color: Colors.primary }]}>
+                {pendingSurveys.totalPendingCount}
+              </Text>
+            </View>
+          )}
         </TouchableOpacity>
       </View>
 
       {activeTab === 'curriculum' ? (
         <CurriculumView user={user} />
+      ) : activeTab === 'surveys' ? (
+        <SurveyScreen
+          user={user}
+          embedded
+          onSurveyCompleted={() => {
+            loadPendingSurveys();
+            onRefresh();
+          }}
+        />
       ) : (
       <ScrollView
         contentContainerStyle={{ paddingBottom: 24 }}
@@ -682,7 +716,7 @@ export default function GradesScreen({ user }) {
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[Colors.primary]} />
         }
       >
-        {/* Banner Khảo sát học phần đang mở (khóa/mở điểm tức thì) */}
+        {/* Banner Khảo sát học phần đang mở */}
         {(pendingSurveys?.totalPendingCount || 0) > 0 && (
           <TouchableOpacity
             style={{
@@ -698,7 +732,7 @@ export default function GradesScreen({ user }) {
               gap: 10,
             }}
             activeOpacity={0.85}
-            onPress={() => setSurveyModalVisible(true)}
+            onPress={() => setActiveTab('surveys')}
           >
             <Ionicons name="clipboard" size={24} color="#dc2626" />
             <View style={{ flex: 1 }}>
@@ -706,7 +740,7 @@ export default function GradesScreen({ user }) {
                 Bạn còn {pendingSurveys.totalPendingCount} phiếu khảo sát chưa hoàn thành
               </Text>
               <Text style={{ fontSize: 11, color: '#7f1d1d', marginTop: 2 }}>
-                Hoàn thành khảo sát ẩn danh (~45s) để mở khóa xem điểm học phần ngay lập tức.
+                Hoàn thành khảo sát để xem điểm các học phần.
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color="#dc2626" />
@@ -906,7 +940,7 @@ export default function GradesScreen({ user }) {
                             gap: 8,
                           }}
                           activeOpacity={0.8}
-                          onPress={() => setSurveyModalVisible(true)}
+                          onPress={() => setActiveTab('surveys')}
                         >
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
                             <Ionicons name="clipboard-outline" size={15} color="#b45309" />
@@ -971,20 +1005,6 @@ export default function GradesScreen({ user }) {
         })()}
       </ScrollView>
       )}
-      <Modal
-        visible={surveyModalVisible}
-        animationType="slide"
-        onRequestClose={() => setSurveyModalVisible(false)}
-      >
-        <SurveyScreen
-          user={user}
-          onBack={() => setSurveyModalVisible(false)}
-          onSurveyCompleted={() => {
-            loadPendingSurveys();
-            onRefresh();
-          }}
-        />
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -1015,15 +1035,25 @@ const styles = StyleSheet.create({
   },
   segmentBtn: {
     flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 12,
-    flexDirection: 'row', justifyContent: 'center', gap: 6,
+    flexDirection: 'row', justifyContent: 'center', gap: 4,
   },
   segmentBtnActive: {
     backgroundColor: Colors.primary, elevation: 2,
     shadowColor: Colors.primary, shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.3, shadowRadius: 4,
   },
-  segmentText: { fontSize: 13, fontWeight: '700', color: Colors.textSecondary },
+  segmentText: { fontSize: 12, fontWeight: '700', color: Colors.textSecondary },
   segmentTextActive: { color: Colors.textOnPrimary },
+  segmentBadge: {
+    backgroundColor: '#dc2626',
+    borderRadius: 9,
+    minWidth: 17,
+    height: 17,
+    paddingHorizontal: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentBadgeText: { fontSize: 10, fontWeight: '800', color: '#fff' },
   // GPA Card
   gpaCard: {
     backgroundColor: Colors.surface, margin: 16, borderRadius: 20, padding: 18,

@@ -7,7 +7,6 @@ import {
   Linking,
   Modal,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,18 +14,20 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   cancelOneStopRequest,
   createOneStopRequest,
   getDeferredExamOpportunities,
+  getExamOneStopContext,
   getMyOneStopRequests,
   getMySignature,
   getOneStopServices,
   rateOneStopRequest,
   uploadOneStopReceipt,
 } from '../services/api';
+import ExamOneStopModal from '../components/ExamOneStopModal';
 import SignaturePadModal from '../components/SignaturePadModal';
-import SurveyScreen from './SurveyScreen';
 import { Colors } from '../theme/colors';
 
 const STATUS_META = {
@@ -61,14 +62,17 @@ const normalizeDeliveryKey = (key) => {
 const DEFAULT_RECEIPT_PLACEHOLDER_B64 =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-export default function OneStopServiceScreen({ user, route }) {
+export default function OneStopServiceScreen({ user, route, navigation }) {
   const [activeTab, setActiveTab] = useState('catalog'); // 'catalog' | 'my_requests'
   const [services, setServices] = useState([]);
   const [myRequests, setMyRequests] = useState([]);
   const [mySignature, setMySignature] = useState(null);
   const [signatureModalVisible, setSignatureModalVisible] = useState(false);
-  const [surveyGateModalVisible, setSurveyGateModalVisible] = useState(false);
   const [deferredOpps, setDeferredOpps] = useState([]);
+  const [examContext, setExamContext] = useState({ deferrableExams: [], deferredCourses: [], upcomingBatches: [] });
+  const [examModalVisible, setExamModalVisible] = useState(false);
+  const [examModalInitialTab, setExamModalInitialTab] = useState('defer');
+  const [prefillMakeupOpp, setPrefillMakeupOpp] = useState(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -78,9 +82,20 @@ export default function OneStopServiceScreen({ user, route }) {
   const [deliveryMethod, setDeliveryMethod] = useState('digital_pdf');
   const [postalAddress, setPostalAddress] = useState('');
   const [dbContact, setDbContact] = useState({
+    fullName: user?.fullName || '',
+    studentCode: user?.username || '',
     phone: user?.phone || '',
     email: user?.email || '',
+    schoolEmail: '',
+    personalEmail: '',
     className: user?.className || '',
+    dob: '',
+    gender: '',
+    idCard: '',
+    cohort: null,
+    educationSystem: '',
+    majorName: '',
+    facultyName: user?.department || '',
   });
   const [studentPhone, setStudentPhone] = useState(user?.phone || '');
   const [studentEmail, setStudentEmail] = useState(user?.email || '');
@@ -96,47 +111,53 @@ export default function OneStopServiceScreen({ user, route }) {
 
   const loadData = useCallback(async () => {
     try {
-      const [srvRes, reqRes, sigRes, defRes] = await Promise.all([
+      const [srvRes, reqRes, sigRes, defRes, examCtxRes] = await Promise.all([
         getOneStopServices(),
         getMyOneStopRequests(),
         getMySignature(),
         getDeferredExamOpportunities(),
+        getExamOneStopContext(),
       ]);
       if (srvRes.success) setServices(srvRes.data || []);
       const reqList = reqRes.success ? reqRes.data || [] : [];
       if (reqRes.success) setMyRequests(reqList);
       if (sigRes.success) setMySignature(sigRes.data || null);
       if (defRes.success) setDeferredOpps(defRes.data || []);
+      if (examCtxRes.success && examCtxRes.data) setExamContext(examCtxRes.data);
 
-      const resolvedPhone =
-        srvRes?.studentContact?.phone ||
-        reqRes?.studentContact?.phone ||
-        reqList[0]?.studentPhone ||
-        user?.phone ||
-        '';
-      const resolvedEmail =
-        srvRes?.studentContact?.email ||
-        reqRes?.studentContact?.email ||
-        reqList[0]?.studentEmail ||
-        user?.email ||
-        '';
-      const resolvedClass =
-        srvRes?.studentContact?.className ||
-        reqRes?.studentContact?.className ||
-        user?.className ||
-        '';
+      const p =
+        examCtxRes?.studentProfile ||
+        srvRes?.studentProfile ||
+        srvRes?.studentContact ||
+        reqRes?.studentProfile ||
+        reqRes?.studentContact ||
+        {};
+      const resolvedPhone = p.phone || reqList[0]?.studentPhone || user?.phone || '';
+      const resolvedEmail = p.schoolEmail || p.email || reqList[0]?.studentEmail || user?.email || '';
+      const resolvedClass = p.className || user?.className || '';
 
       setDbContact({
+        fullName: p.fullName || user?.fullName || '',
+        studentCode: p.studentCode || user?.username || '',
         phone: resolvedPhone,
         email: resolvedEmail,
+        schoolEmail: p.schoolEmail || resolvedEmail,
+        personalEmail: p.personalEmail || '',
         className: resolvedClass,
+        dob: p.dob || '',
+        gender: p.gender || '',
+        idCard: p.idCard || '',
+        cohort: p.cohort || null,
+        educationSystem: p.educationSystem || '',
+        majorName: p.majorName || '',
+        facultyName: p.facultyName || user?.department || '',
       });
       setStudentPhone((prev) => prev || resolvedPhone);
       setStudentEmail((prev) => prev || resolvedEmail);
     } finally {
       setLoading(false);
     }
-  }, [user?.phone, user?.email, user?.className]);
+  }, [user?.phone, user?.email, user?.className, user?.fullName, user?.username, user?.department]);
 
   useEffect(() => {
     loadData();
@@ -147,12 +168,30 @@ export default function OneStopServiceScreen({ user, route }) {
     const prefillCode = route?.params?.prefillServiceCode;
     const prefillData = route?.params?.prefillFormData;
     if (prefillCode && services.length > 0) {
+      if (prefillCode === 'DANG_KY_THI_GHEP' || prefillCode === 'DON_HOAN_THI') {
+        setPrefillMakeupOpp(prefillCode === 'DANG_KY_THI_GHEP' ? (prefillData || null) : null);
+        setExamModalInitialTab(prefillCode === 'DANG_KY_THI_GHEP' ? 'makeup' : 'defer');
+        setExamModalVisible(true);
+        return;
+      }
       const matched = services.find((s) => s.code === prefillCode);
       if (matched) {
         openApplyModal(matched, prefillData || {});
       }
     }
   }, [route?.params?.prefillServiceCode, services]);
+
+  const deferService = services.find((s) => s.code === 'DON_HOAN_THI') || null;
+  const makeupService = services.find((s) => s.code === 'DANG_KY_THI_GHEP') || null;
+  const regularServices = services.filter(
+    (s) => s.code !== 'DON_HOAN_THI' && s.code !== 'DANG_KY_THI_GHEP'
+  );
+
+  const openExamModal = (tabKey = 'defer', opp = null) => {
+    setPrefillMakeupOpp(opp);
+    setExamModalInitialTab(tabKey);
+    setExamModalVisible(true);
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -218,7 +257,7 @@ export default function OneStopServiceScreen({ user, route }) {
                 text: 'Làm khảo sát ngay',
                 onPress: () => {
                   setSelectedService(null);
-                  setSurveyGateModalVisible(true);
+                  navigation?.navigate('Grades', { initialTab: 'surveys' });
                 },
               },
             ]
@@ -347,7 +386,7 @@ export default function OneStopServiceScreen({ user, route }) {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.container} edges={['top']}>
       {/* HEADER */}
       <View style={styles.header}>
         <View style={{ flex: 1 }}>
@@ -458,23 +497,12 @@ export default function OneStopServiceScreen({ user, route }) {
                       <View style={{ flex: 1 }}>
                         <Text style={{ fontSize: 13, fontWeight: '700', color: '#0f172a' }}>{opp.courseName}</Text>
                         <Text style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                          {opp.courseCode} • Đợt {opp.examBatchName} {opp.examStartDate ? `(${opp.examStartDate})` : ''}
+                          {opp.courseCode} • {opp.examBatchName} {opp.examDate ? `(${opp.examDate})` : opp.examStartDate ? `(${opp.examStartDate})` : ''}
                         </Text>
                       </View>
                       <TouchableOpacity
                         style={{ backgroundColor: '#dc2626', paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8 }}
-                        onPress={() => {
-                          const targetSrv =
-                            services.find((s) => s.code === 'DANG_KY_THI_GHEP') || services[0];
-                          if (targetSrv) {
-                            openApplyModal(targetSrv, {
-                              courseName: opp.courseName,
-                              courseCode: opp.courseCode,
-                              examBatchName: `Đợt ${opp.examBatchName} (${opp.examStartDate || ''} - ${opp.examEndDate || ''})`,
-                              deferredReason: opp.deferredReason || `Hoãn thi ${opp.deferredTerm || ''}`.trim(),
-                            });
-                          }
-                        }}
+                        onPress={() => openExamModal('makeup', opp)}
                       >
                         <Text style={{ color: '#fff', fontSize: 11.5, fontWeight: '800' }}>Đăng ký thi ghép</Text>
                       </TouchableOpacity>
@@ -490,7 +518,49 @@ export default function OneStopServiceScreen({ user, route }) {
                 </Text>
               </View>
 
-              {services.map((srv) => (
+              {/* THẺ THỦ TỤC 2 TAB: XIN HOÃN THI & ĐĂNG KÝ THI GHÉP (PHÒNG ĐÀO TẠO) */}
+              {(deferService || makeupService) && (
+                <View style={[styles.serviceCard, { borderColor: '#86efac', borderWidth: 1.5 }]}>
+                  <TouchableOpacity
+                    style={styles.serviceCardHeader}
+                    activeOpacity={0.85}
+                    onPress={() => openExamModal('defer')}
+                  >
+                    <View style={[styles.serviceIconCircle, { backgroundColor: '#dcfce7' }]}>
+                      <Ionicons name="calendar-outline" size={22} color="#166534" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.serviceName}>Xin hoãn thi &amp; Đăng ký thi ghép</Text>
+                      <Text style={styles.serviceDept}>🏢 Phòng Đào tạo • Ký duyệt: SV → GVCN → BCN Khoa → P. Đào tạo</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={20} color="#94a3b8" />
+                  </TouchableOpacity>
+                  <Text style={styles.serviceDesc}>
+                    Chọn một hoặc nhiều học phần xin hoãn thi theo lịch hoặc đăng ký thi ghép vào các đợt thi sắp mở.
+                  </Text>
+                  <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+                    <TouchableOpacity
+                      style={{ flex: 1, backgroundColor: '#f0fdf4', borderWidth: 1, borderColor: '#86efac', borderRadius: 10, paddingVertical: 9, alignItems: 'center' }}
+                      onPress={() => openExamModal('defer')}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#166534' }}>
+                        📝 Xin hoãn thi
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ flex: 1, backgroundColor: '#eff6ff', borderWidth: 1, borderColor: '#93c5fd', borderRadius: 10, paddingVertical: 9, alignItems: 'center' }}
+                      onPress={() => openExamModal('makeup')}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1d4ed8' }}>
+                        📅 Đăng ký thi ghép
+                        {(examContext?.deferredCourses?.length || 0) > 0 ? ` (${examContext.deferredCourses.length})` : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+
+              {regularServices.map((srv) => (
                 <TouchableOpacity
                   key={srv.id}
                   style={styles.serviceCard}
@@ -611,20 +681,32 @@ export default function OneStopServiceScreen({ user, route }) {
             </View>
 
             <ScrollView style={{ maxHeight: 520 }} showsVerticalScrollIndicator={false}>
-              {/* Auto-fill Student Identity */}
+              {/* Auto-fill Student Identity — đầy đủ thông tin từ CSDL TUAF */}
               <View style={styles.autoFillCard}>
                 <Text style={styles.autoFillTitle}>
-                  👤 Thông tin Sinh viên (Tự động điền từ hồ sơ)
+                  👤 Thông tin Sinh viên (Đồng bộ từ hồ sơ trường)
                 </Text>
                 <Text style={styles.autoFillLine}>
-                  Họ và tên: <Text style={{ fontWeight: '700' }}>{user?.fullName || user?.name}</Text>
+                  Họ và tên: <Text style={{ fontWeight: '700' }}>{dbContact.fullName || user?.fullName || user?.name}</Text>
+                  {dbContact.dob ? ` • NS: ${dbContact.dob}` : ''}
                 </Text>
                 <Text style={styles.autoFillLine}>
-                  Mã SV: <Text style={{ fontWeight: '700' }}>{user?.username}</Text> • Lớp:{' '}
-                  <Text style={{ fontWeight: '700' }}>
-                    {dbContact.className || user?.className || 'Chính quy'}
+                  Mã SV: <Text style={{ fontWeight: '700' }}>{dbContact.studentCode || user?.username}</Text>
+                  {dbContact.idCard ? ` • CCCD: ${dbContact.idCard}` : ''}
+                </Text>
+                <Text style={styles.autoFillLine}>
+                  Lớp: <Text style={{ fontWeight: '700' }}>{dbContact.className || user?.className || '—'}</Text>
+                  {dbContact.cohort ? ` • Khóa ${dbContact.cohort}` : ''}
+                  {dbContact.educationSystem ? ` • ${dbContact.educationSystem}` : ''}
+                </Text>
+                {(dbContact.majorName || dbContact.facultyName) ? (
+                  <Text style={styles.autoFillLine}>
+                    Ngành / Khoa:{' '}
+                    <Text style={{ fontWeight: '700' }}>
+                      {[dbContact.majorName, dbContact.facultyName].filter(Boolean).join(' — ')}
+                    </Text>
                   </Text>
-                </Text>
+                ) : null}
               </View>
 
               <Text style={styles.inputLabel}>Số điện thoại liên hệ nhận thông báo *</Text>
@@ -636,13 +718,14 @@ export default function OneStopServiceScreen({ user, route }) {
                 keyboardType="phone-pad"
               />
 
-              <Text style={styles.inputLabel}>Email nhận bản điện tử PDF (nếu có)</Text>
+              <Text style={styles.inputLabel}>Email trường (LMS / nhận thông báo &amp; bản điện tử) *</Text>
               <TextInput
                 style={styles.textInput}
                 value={studentEmail}
                 onChangeText={setStudentEmail}
-                placeholder="Nhập email cá nhân..."
+                placeholder="...@tuaf.edu.vn"
                 keyboardType="email-address"
+                autoCapitalize="none"
               />
 
               {/* Dynamic Schema Fields (bỏ trường Năm tốt nghiệp vì SV đang học) */}
@@ -817,6 +900,26 @@ export default function OneStopServiceScreen({ user, route }) {
         </View>
       </Modal>
 
+      <ExamOneStopModal
+        visible={examModalVisible}
+        initialTab={examModalInitialTab}
+        deferService={deferService}
+        makeupService={makeupService}
+        user={user}
+        studentProfile={dbContact}
+        examContext={examContext}
+        mySignature={mySignature}
+        prefillMakeupOpp={prefillMakeupOpp}
+        onOpenSignature={() => setSignatureModalVisible(true)}
+        onClose={() => setExamModalVisible(false)}
+        onSubmitted={async (createdReq) => {
+          await loadData();
+          setActiveTab('my_requests');
+          if (createdReq) setDetailRequest(createdReq);
+        }}
+        onSurveyRequired={() => navigation?.navigate('Grades', { initialTab: 'surveys' })}
+      />
+
       <SignaturePadModal
         visible={signatureModalVisible}
         user={user}
@@ -824,18 +927,6 @@ export default function OneStopServiceScreen({ user, route }) {
         onClose={() => setSignatureModalVisible(false)}
         onSaved={(sig) => setMySignature(sig)}
       />
-
-      <Modal
-        visible={surveyGateModalVisible}
-        animationType="slide"
-        onRequestClose={() => setSurveyGateModalVisible(false)}
-      >
-        <SurveyScreen
-          user={user}
-          onBack={() => setSurveyGateModalVisible(false)}
-          onSurveyCompleted={() => setSurveyGateModalVisible(false)}
-        />
-      </Modal>
 
       {/* MODAL 2: CHI TIẾT HỒ SƠ, VIETQR, TẢI PDF & ĐÁNH GIÁ SAO */}
       <Modal
@@ -881,6 +972,25 @@ export default function OneStopServiceScreen({ user, route }) {
                           detailRequest.service?.pickupLocation}
                       </Text>
                     </Text>
+                  )}
+
+                {Array.isArray(detailRequest.formData?.selectedExams) &&
+                  detailRequest.formData.selectedExams.length > 0 && (
+                    <View style={{ marginTop: 10, padding: 10, backgroundColor: '#f8fafc', borderRadius: 10, borderWidth: 1, borderColor: '#e2e8f0' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: '#0f172a', marginBottom: 6 }}>
+                        📚 Danh sách học phần trong đơn ({detailRequest.formData.selectedExams.length} môn):
+                      </Text>
+                      {detailRequest.formData.selectedExams.map((ex, i) => (
+                        <Text key={i} style={{ fontSize: 12, color: '#334155', marginBottom: 4 }}>
+                          {i + 1}. <Text style={{ fontWeight: '700' }}>{ex.courseName}</Text>
+                          {ex.courseCode ? ` (${ex.courseCode})` : ''}
+                          {ex.examBatchName ? `\n   Đợt: ${ex.examBatchName}` : ''}
+                          {ex.examDate ? ` • Ngày: ${ex.examDate}` : ''}
+                          {ex.examPeriod ? ` • ${ex.examPeriod}` : ''}
+                          {ex.examRoom ? ` • Phòng ${ex.examRoom}` : ''}
+                        </Text>
+                      ))}
+                    </View>
                   )}
 
                 {detailRequest.signedFormPdfUrl ? (

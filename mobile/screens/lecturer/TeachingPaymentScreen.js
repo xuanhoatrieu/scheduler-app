@@ -205,7 +205,7 @@ export default function TeachingPaymentScreen({ navigation, onBack, onOpenSurvey
             <Ionicons name="clipboard-outline" size={52} color="#6d28d9" />
             <Text style={[styles.emptyTitle, { color: '#5b21b6' }]}>Hoàn thành khảo sát để xem giờ giảng</Text>
             <Text style={styles.emptySubtitle}>
-              {surveyLockInfo.message || 'Vui lòng hoàn thành phiếu khảo sát chất lượng (~2 phút). Nội dung đánh giá được bảo mật ẩn danh tuyệt đối và mục này sẽ mở lại ngay lập tức.'}
+              {surveyLockInfo.message || 'Vui lòng hoàn thành phiếu khảo sát chất lượng để xem bảng thanh toán giờ giảng.'}
             </Text>
             {onOpenSurvey ? (
               <TouchableOpacity
@@ -219,7 +219,7 @@ export default function TeachingPaymentScreen({ navigation, onBack, onOpenSurvey
                 onPress={onOpenSurvey}
               >
                 <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>
-                  Làm khảo sát ngay (~2 phút)
+                  Làm khảo sát ngay
                 </Text>
               </TouchableOpacity>
             ) : null}

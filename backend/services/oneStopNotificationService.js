@@ -76,34 +76,143 @@ async function sendOneStopEmail({ to, cc = null, subject, html } = {}) {
 }
 
 /**
- * 1. Thông báo cho Cán bộ thụ lý khi có Hồ sơ mới
+ * Render tóm tắt danh sách môn học (selectedExams) cho email thông báo Một cửa
  */
-async function notifyNewRequest(request, service) {
+function renderSelectedExamsEmailHtml(request) {
+  const exams = Array.isArray(request?.formData?.selectedExams)
+    ? request.formData.selectedExams
+    : [];
+  if (exams.length === 0) return '';
+  const items = exams
+    .map((ex, i) => {
+      const parts = [
+        `${i + 1}. <strong>${escapeHtml(ex.courseName || '')}</strong>${ex.courseCode ? ` (${escapeHtml(ex.courseCode)})` : ''}`,
+        ex.examBatchName ? `Đợt: ${escapeHtml(ex.examBatchName)}` : '',
+        ex.examDate ? `Ngày thi: ${escapeHtml(ex.examDate)}` : '',
+        ex.examPeriod ? `${escapeHtml(ex.examPeriod)}` : '',
+        ex.examRoom ? `Phòng: ${escapeHtml(ex.examRoom)}` : '',
+        ex.examClassName ? `Lớp HP: ${escapeHtml(ex.examClassName)}` : '',
+      ].filter(Boolean);
+      return `<li style="margin-bottom:4px;">${parts.join(' • ')}</li>`;
+    })
+    .join('');
+  return `<div style="margin:10px 0;padding:10px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+    <div style="font-weight:700;margin-bottom:6px;">Danh sách học phần trong đơn (${exams.length} môn):</div>
+    <ul style="margin:0;padding-left:18px;font-size:13px;">${items}</ul>
+  </div>`;
+}
+
+/**
+ * 0. Gửi thông báo 2 kênh (App Push + Email @tuaf.edu.vn) cho cấp ký duyệt (GVCN / BCN Khoa / Phòng Đào tạo)
+ */
+async function notifyApprovalStepPending({
+  recipientUserIds = [],
+  recipientEmails = [],
+  recipientName = 'Thầy/Cô',
+  roleLabel = 'Cấp phê duyệt',
+  action = 'sign',
+  request,
+  service,
+} = {}) {
+  if (!request) return { pushSent: 0, emailSent: false };
+  const exams = Array.isArray(request?.formData?.selectedExams) ? request.formData.selectedExams : [];
+  const examNote = exams.length > 0 ? ` (${exams.length} môn)` : '';
+  const title = `✍️ Đơn Một cửa chờ ${roleLabel} ký #${request.requestCode}`;
+  const body = `SV ${request.studentFullName} (${request.studentUsername || ''} - ${request.studentClass || ''}) gửi: ${
+    request.serviceName || service?.name || ''
+  }${examNote}.`;
+
+  let pushSent = 0;
+  const uniqueUserIds = Array.from(new Set((recipientUserIds || []).filter(Boolean)));
+  for (const uid of uniqueUserIds) {
+    const ok = await enqueueUserPush({
+      userId: uid,
+      dedupeKey: `onestop:approval:${action}:${request.requestCode}:${uid}`,
+      title,
+      body,
+      data: { requestId: request.id, requestCode: request.requestCode, action },
+    });
+    if (ok) pushSent += 1;
+  }
+
+  let emailSent = false;
+  const uniqueEmails = Array.from(
+    new Set((recipientEmails || []).map((e) => String(e || '').trim()).filter((e) => e.includes('@')))
+  );
+  if (uniqueEmails.length > 0) {
+    const examsHtml = renderSelectedExamsEmailHtml(request);
+    const reasonText = request?.formData?.reason || request?.formData?.deferredReason || '';
+    const html = `
+      <div style="font-family: system-ui, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #166534; color: #fff; padding: 18px 24px;">
+          <h2 style="margin: 0; font-size: 17px;">Đơn Một cửa chờ ${escapeHtml(roleLabel)} phê duyệt #${escapeHtml(request.requestCode)}</h2>
+        </div>
+        <div style="padding: 20px 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+          <p>Kính gửi <strong>${escapeHtml(recipientName)}</strong>,</p>
+          <p>Có hồ sơ Một cửa đang chờ <strong>${escapeHtml(roleLabel)}</strong> xem xét và ký xác nhận trên ứng dụng TUAF Schedule:</p>
+          <ul>
+            <li><strong>Mã hồ sơ:</strong> ${escapeHtml(request.requestCode)}</li>
+            <li><strong>Thủ tục:</strong> ${escapeHtml(request.serviceName || service?.name || '')}</li>
+            <li><strong>Sinh viên:</strong> ${escapeHtml(request.studentFullName)} — MSSV: ${escapeHtml(request.studentUsername || '')}</li>
+            <li><strong>Lớp / Khoa:</strong> ${escapeHtml(request.studentClass || '—')}${request.studentFaculty ? ` • ${escapeHtml(request.studentFaculty)}` : ''}</li>
+            <li><strong>Liên hệ SV:</strong> ${escapeHtml(request.studentPhone || '—')} • ${escapeHtml(request.studentEmail || '—')}</li>
+            ${reasonText ? `<li><strong>Lý do / Ghi chú:</strong> ${escapeHtml(reasonText)}</li>` : ''}
+          </ul>
+          ${examsHtml}
+          <p>Vui lòng mở ứng dụng <strong>TUAF Schedule</strong> (mục Chủ Nhiệm / Tiện ích → Một cửa) để xem đơn điện tử và ký duyệt.</p>
+        </div>
+      </div>
+    `;
+    emailSent = await sendOneStopEmail({
+      to: uniqueEmails,
+      subject: `[Một cửa TUAF] Chờ ${roleLabel} ký duyệt #${request.requestCode} - ${request.studentFullName}`,
+      html,
+    });
+  }
+
+  return { pushSent, emailSent };
+}
+
+/**
+ * 1. Thông báo cho Cán bộ thụ lý (Phòng Đào tạo / CTSV...) khi có Hồ sơ mới
+ */
+async function notifyNewRequest(request, service, { extraStaffUserIds = [], extraStaffEmails = [] } = {}) {
   if (!request) return;
-  const staffUserId = request.assignedTo || service?.assigneeUserId;
-  const staffEmail = service?.assigneeEmail;
+  const staffUserIds = Array.from(
+    new Set([request.assignedTo, service?.assigneeUserId, ...(extraStaffUserIds || [])].filter(Boolean))
+  );
+  const staffEmails = Array.from(
+    new Set(
+      [service?.assigneeEmail, ...(extraStaffEmails || [])]
+        .map((e) => String(e || '').trim())
+        .filter((e) => e.includes('@'))
+    )
+  );
   const deadlineStr = request.deadlineAt
     ? new Date(request.deadlineAt).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
     : '';
+  const exams = Array.isArray(request?.formData?.selectedExams) ? request.formData.selectedExams : [];
+  const examSuffix = exams.length > 0 ? ` (${exams.length} môn)` : '';
 
   const title = `📋 Hồ sơ Một cửa mới #${request.requestCode}`;
   const body = `${request.studentFullName} (${request.studentUsername || 'Cựu SV'}) đăng ký: ${
     request.serviceName
-  }. Hạn xử lý: ${deadlineStr}`;
+  }${examSuffix}. Hạn xử lý: ${deadlineStr}`;
 
-  if (staffUserId) {
+  for (const uid of staffUserIds) {
     await enqueueUserPush({
-      userId: staffUserId,
-      dedupeKey: `onestop:new:${request.requestCode}:${staffUserId}`,
+      userId: uid,
+      dedupeKey: `onestop:new:${request.requestCode}:${uid}`,
       title,
       body,
       data: { requestId: request.id, requestCode: request.requestCode },
     });
   }
 
-  if (staffEmail) {
+  if (staffEmails.length > 0) {
+    const examsHtml = renderSelectedExamsEmailHtml(request);
     const html = `
-      <div style="font-family: system-ui, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+      <div style="font-family: system-ui, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
         <div style="background: #166534; color: #fff; padding: 18px 24px;">
           <h2 style="margin: 0; font-size: 18px;">Tiếp nhận Hồ sơ Một cửa Mới #${escapeHtml(request.requestCode)}</h2>
         </div>
@@ -114,15 +223,18 @@ async function notifyNewRequest(request, service) {
             <li><strong>Mã hồ sơ:</strong> ${escapeHtml(request.requestCode)}</li>
             <li><strong>Thủ tục:</strong> ${escapeHtml(request.serviceName)}</li>
             <li><strong>Người nộp:</strong> ${escapeHtml(request.studentFullName)} (${escapeHtml(request.studentUsername || 'Cựu sinh viên')})</li>
+            <li><strong>Lớp / Khoa:</strong> ${escapeHtml(request.studentClass || '—')}${request.studentFaculty ? ` • ${escapeHtml(request.studentFaculty)}` : ''}</li>
+            <li><strong>Liên hệ SV:</strong> ${escapeHtml(request.studentPhone || '—')} • ${escapeHtml(request.studentEmail || '—')}</li>
             <li><strong>Hình thức nhận:</strong> ${escapeHtml(request.deliveryMethod)}</li>
             <li><strong>Hạn cam kết (SLA):</strong> <span style="color: #dc2626; font-weight: bold;">${escapeHtml(deadlineStr)}</span></li>
           </ul>
+          ${examsHtml}
           <p>Vui lòng truy cập Bàn làm việc Một cửa trên Trang Quản trị hoặc mục Tiện ích trên App để xử lý đúng hạn.</p>
         </div>
       </div>
     `;
     await sendOneStopEmail({
-      to: staffEmail,
+      to: staffEmails,
       subject: `[Một cửa TUAF] Hồ sơ mới #${request.requestCode} - ${request.serviceName}`,
       html,
     });
@@ -439,6 +551,8 @@ async function sendWeeklyOneStopDigestEmail({ fromDate, toDate, force = false } 
 module.exports = {
   enqueueUserPush,
   sendOneStopEmail,
+  renderSelectedExamsEmailHtml,
+  notifyApprovalStepPending,
   notifyNewRequest,
   notifyReceiptUploaded,
   notifyStudentStatusUpdate,

@@ -1,38 +1,28 @@
 {
-  "active_feature": "Rà soát & sửa lỗi toàn diện trước khi commit và phát hành TestFlight (v1.3.0 / Build 46)",
-  "target_app": "TUAF Scheduler (Backend + Mobile App iOS/Android)",
+  "active_feature": "Nâng cấp Một cửa (Full hồ sơ SV + Email trường, Dịch vụ 2 tab Xin hoãn thi & Đăng ký thi ghép chọn nhiều môn, luồng duyệt 3 cấp Phòng Đào tạo kèm Push + Email) + Tối ưu UX Khảo sát",
+  "target_app": "TUAF Scheduler (Backend + Admin Portal + Mobile App v1.3.0 Build 46)",
   "key_files": [
-    "mobile/screens/lecturer/StudentAttendanceScreen.js",
-    "mobile/screens/lecturer/ClassListScreen.js",
-    "mobile/screens/lecturer/AcademicDocumentsScreen.js",
+    "backend/services/oneStopSeeder.js",
+    "backend/services/deferredExamService.js",
+    "backend/services/oneStopNotificationService.js",
+    "backend/services/oneStopPdfService.js",
+    "backend/routes/oneStopRoutes.js",
+    "mobile/components/ExamOneStopModal.js",
+    "mobile/screens/OneStopServiceScreen.js",
+    "mobile/screens/lecturer/StaffOneStopScreen.js",
+    "mobile/screens/lecturer/HomeroomScreen.js",
+    "mobile/screens/GradesScreen.js",
     "mobile/screens/ProfileScreen.js",
     "mobile/screens/SurveyScreen.js",
-    "mobile/screens/GradesScreen.js",
-    "mobile/app.json",
-    "mobile/package.json",
-    "backend/services/surveySeeder.js",
-    "backend/utils/surveyRules.js",
-    "backend/routes/schedule.js",
-    "backend/tests/surveyCore.test.js",
-    "backend/package.json"
+    "mobile/services/api.js"
   ],
-  "database": {
-    "postgres_tables": [
-      "SurveyTemplates",
-      "SurveyQuestions",
-      "SurveyCampaigns",
-      "SurveyTargets",
-      "SurveyParticipations",
-      "SurveyResponses"
-    ],
-    "seeded_template_code": "TUAF_HP_DH_2026",
-    "seeded_campaign_code": "KS_HP_DH_HK1_2026_2027"
-  },
   "endpoints": [
-    "GET /api/grades/all",
-    "GET /api/surveys/my-pending",
-    "POST /api/surveys/campaigns/:id/submit"
+    "GET /api/services",
+    "GET /api/services/exam-context",
+    "POST /api/services/requests",
+    "POST /api/services/homeroom/:idLop/requests/:requestId/sign",
+    "POST /api/services/faculty/requests/:requestId/sign"
   ],
-  "last_status": "Đã sửa xong toàn bộ lỗi Mức 1-3 trước TestFlight; 133/133 backend tests PASS, 43/43 mobile files parse PASS. Chưa commit/push và production backend chưa deploy bản v1.1.0-v1.2.1+.",
-  "updated_at": "2026-12-29T22:10:00+07:00"
+  "last_status": "136/136 backend tests PASS, 44/44 mobile files Babel PASS, sẵn sàng commit/push v1.2.4 và build TestFlight 1.3.0 (Build 46).",
+  "updated_at": "2026-12-29T23:39:00+07:00"
 }

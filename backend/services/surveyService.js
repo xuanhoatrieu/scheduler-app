@@ -424,7 +424,7 @@ async function checkUserEnforcementGate(user, gateMode, pool) {
         message:
           gateMode === 'lock_onestop'
             ? `Vui lòng hoàn thành đợt khảo sát "${blockers[0].title}" trước khi gửi hồ sơ Một cửa.`
-            : `Vui lòng hoàn thành đợt khảo sát "${blockers[0].title}" (~2 phút) để xem bảng Thanh toán giờ giảng.`
+            : `Vui lòng hoàn thành đợt khảo sát "${blockers[0].title}" để xem bảng Thanh toán giờ giảng.`
       };
     }
     return { blocked: false, gateMode, blockers: [] };

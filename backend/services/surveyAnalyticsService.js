@@ -37,10 +37,8 @@ async function getCampaignAnalytics(campaignId, { excludeFlagged = false, deps =
 
   const minThreshold = Math.max(1, Number(campaign.minAnonymityThreshold) || 5);
   const totalRaw = responses.length;
-  const flaggedCount = responses.filter((r) => r.qualityFlag && r.qualityFlag !== 'valid').length;
-  const validResponses = excludeFlagged
-    ? responses.filter((r) => !r.qualityFlag || r.qualityFlag === 'valid')
-    : responses;
+  const flaggedCount = 0;
+  const validResponses = responses;
 
   // Tổng hợp theo từng câu hỏi
   const qStatsMap = new Map();
@@ -166,7 +164,7 @@ async function exportCampaignReportXlsx(campaignId, { excludeFlagged = false, de
     ['BÁO CÁO TỔNG HỢP KẾT QUẢ KHẢO SÁT (ẨN DANH — CHUẨN KIỂM ĐỊNH CHẤT LƯỢNG)'],
     ['Tên đợt khảo sát', analytics.campaign.title],
     ['Mã đợt', analytics.campaign.code, 'Đối tượng', analytics.campaign.audienceType, 'Hệ ĐT', analytics.campaign.educationLevelScope],
-    ['Tổng số phiếu thu được', analytics.summary.totalResponsesRaw, 'Phiếu nghi vấn đối phó', analytics.summary.flaggedResponses, 'Số phiếu đưa vào tính toán', analytics.summary.analyzedResponses],
+    ['Tổng số phiếu thu được', analytics.summary.totalResponsesRaw, 'Số đối tượng đánh giá', analytics.summary.targetCount],
     ['Điểm trung bình chung (thang 5)', analytics.summary.overallAvgScore != null ? analytics.summary.overallAvgScore : '—', 'Ngưỡng ẩn danh góp ý mở', `>= ${analytics.campaign.minAnonymityThreshold} phiếu`],
     [],
     ['I. THỐNG KÊ THEO TỪNG TIÊU CHÍ / CÂU HỎI'],

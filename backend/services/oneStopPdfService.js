@@ -250,6 +250,11 @@ function renderSignedApplicationFormHtml({
       : '';
 
   const formData = request?.formData && typeof request.formData === 'object' ? request.formData : {};
+  const studentProfile =
+    formData.studentProfile && typeof formData.studentProfile === 'object'
+      ? formData.studentProfile
+      : {};
+  const selectedExams = Array.isArray(formData.selectedExams) ? formData.selectedExams : [];
   const schemaFields = Array.isArray(service?.formSchema) ? service.formSchema : [];
   const labelByKey = new Map();
   for (const f of schemaFields) {
@@ -257,7 +262,15 @@ function renderSignedApplicationFormHtml({
   }
 
   const formRowsHtml = Object.entries(formData)
-    .filter(([, val]) => val !== undefined && val !== null && String(val).trim() !== '')
+    .filter(
+      ([k, val]) =>
+        k !== 'selectedExams' &&
+        k !== 'studentProfile' &&
+        val !== undefined &&
+        val !== null &&
+        typeof val !== 'object' &&
+        String(val).trim() !== ''
+    )
     .map(
       ([k, val]) => `
       <tr>
@@ -266,6 +279,44 @@ function renderSignedApplicationFormHtml({
       </tr>`
     )
     .join('');
+
+  const selectedExamsTableHtml =
+    selectedExams.length > 0
+      ? `<table class="exam-table">
+          <thead>
+            <tr>
+              <th style="width:36px;">STT</th>
+              <th>Mã HP</th>
+              <th>Tên học phần</th>
+              <th>Đợt thi</th>
+              <th>Ngày / Tiết / Phòng / Lớp HP</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${selectedExams
+              .map((ex, i) => {
+                const detail = [
+                  ex.examDate ? `Ngày ${ex.examDate}` : '',
+                  ex.examPeriod || '',
+                  ex.examRoom ? `Phòng ${ex.examRoom}` : '',
+                  ex.sbd ? `SBD ${ex.sbd}` : '',
+                  ex.examClassName ? `Lớp HP: ${ex.examClassName}` : '',
+                  ex.deferredTerm ? `Hoãn: ${ex.deferredTerm}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' • ');
+                return `<tr>
+                  <td style="text-align:center;">${i + 1}</td>
+                  <td>${escapeHtml(ex.courseCode || '—')}</td>
+                  <td><strong>${escapeHtml(ex.courseName || '')}</strong></td>
+                  <td>${escapeHtml(ex.examBatchName || '—')}</td>
+                  <td>${escapeHtml(detail || '—')}</td>
+                </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>`
+      : '';
 
   const sigImgTag = (src) => {
     if (!src) return '<div class="sig-empty">Chưa ký</div>';
@@ -296,6 +347,9 @@ function renderSignedApplicationFormHtml({
     table.info td { padding: 5px 6px; vertical-align: top; }
     table.info td.lbl { width: 210px; color: #374151; font-weight: bold; }
     table.info td.val { color: #0f172a; }
+    table.exam-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+    table.exam-table th, table.exam-table td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; vertical-align: top; }
+    table.exam-table th { background: #f1f5f9; color: #0f172a; font-weight: bold; }
     .sig-grid { display: flex; justify-content: space-between; gap: 16px; margin-top: 26px; text-align: center; }
     .sig-col { flex: 1; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 10px 8px; min-height: 145px; }
     .sig-role { font-weight: bold; font-size: 13px; text-transform: uppercase; margin-bottom: 4px; }
@@ -317,15 +371,17 @@ function renderSignedApplicationFormHtml({
   <div class="section">I. Thông tin người làm đơn (Đồng bộ từ hệ thống TUAF)</div>
   <table class="info">
     <tr><td class="lbl">Họ và tên:</td><td class="val">${escapeHtml(request?.studentFullName || '')}</td></tr>
-    <tr><td class="lbl">Mã sinh viên:</td><td class="val">${escapeHtml(request?.studentUsername || 'Cựu sinh viên')}</td></tr>
-    <tr><td class="lbl">Lớp / Khoa:</td><td class="val">${escapeHtml(request?.studentClass || '—')}${request?.studentFaculty ? ` • ${escapeHtml(request.studentFaculty)}` : ''}</td></tr>
-    <tr><td class="lbl">Số điện thoại / Email:</td><td class="val">${escapeHtml(request?.studentPhone || '—')} • ${escapeHtml(request?.studentEmail || '—')}</td></tr>
+    <tr><td class="lbl">Mã sinh viên:</td><td class="val">${escapeHtml(request?.studentUsername || 'Cựu sinh viên')}${studentProfile.dob ? ` • Ngày sinh: ${escapeHtml(studentProfile.dob)}` : ''}${studentProfile.idCard || request?.nationalId ? ` • CCCD: ${escapeHtml(studentProfile.idCard || request?.nationalId)}` : ''}</td></tr>
+    <tr><td class="lbl">Lớp / Khóa / Hệ ĐT:</td><td class="val">${escapeHtml(request?.studentClass || studentProfile.className || '—')}${studentProfile.cohort ? ` • Khóa ${escapeHtml(studentProfile.cohort)}` : ''}${studentProfile.educationSystem ? ` • ${escapeHtml(studentProfile.educationSystem)}` : ''}</td></tr>
+    <tr><td class="lbl">Ngành / Khoa:</td><td class="val">${escapeHtml(studentProfile.majorName || '—')}${request?.studentFaculty || studentProfile.facultyName ? ` • ${escapeHtml(request?.studentFaculty || studentProfile.facultyName)}` : ''}</td></tr>
+    <tr><td class="lbl">Số điện thoại / Email trường:</td><td class="val">${escapeHtml(request?.studentPhone || '—')} • ${escapeHtml(request?.studentEmail || studentProfile.schoolEmail || '—')}</td></tr>
   </table>
 
   <div class="section">II. Nội dung đề nghị</div>
   <table class="info">
     ${formRowsHtml || '<tr><td colspan="2">Đề nghị giải quyết theo quy định của Nhà trường.</td></tr>'}
   </table>
+  ${selectedExamsTableHtml}
 
   <div class="sig-grid">
     ${
