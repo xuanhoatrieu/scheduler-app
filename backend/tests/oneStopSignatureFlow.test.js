@@ -160,9 +160,9 @@ test('oneStopPdfService + oneStopFormTemplates: chuẩn Nghị định 30 cho DO
   // 3. Không lặp trường courseName dạng bảng key-value khi đã có bảng selectedExams
   assert.ok(!htmlDefer.includes('Tiếng Anh 1, Marketing'));
   assert.ok(htmlDefer.includes('Nằm viện điều trị nội trú'));
-  // 4. Lời văn chuẩn hoãn thi & cam kết đăng ký thi ghép sớm 2-3 tuần
+  // 4. Lời văn chuẩn hoãn thi & cam kết đăng ký thi ghép đúng hạn (trước kỳ thi 02 tuần / 14 ngày)
   assert.ok(htmlDefer.includes('bảo lưu điểm đánh giá quá trình'));
-  assert.ok(htmlDefer.includes('2–3 tuần'));
+  assert.ok(htmlDefer.includes('02 tuần / 14 ngày'));
   // 5. Phụ lục ảnh minh chứng an toàn (nhúng ảnh nội bộ, chặn URL ngoài)
   assert.ok(htmlDefer.includes('PHỤ LỤC: MINH CHỨNG ĐÍNH KÈM (1 tệp)'));
   assert.ok(htmlDefer.includes('/uploads/onegate/attachments/giay_vien.jpg'));

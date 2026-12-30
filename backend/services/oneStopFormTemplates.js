@@ -67,7 +67,7 @@ const FORM_TEMPLATES = {
       'attachments',
     ],
     closingCommitment: () =>
-      'Em xin cam đoan những thông tin và minh chứng gửi kèm là hoàn toàn đúng sự thật, đồng thời cam kết chủ động nộp đơn đăng ký thi ghép sớm (trước kỳ thi 2–3 tuần) khi môn học được tổ chức thi trở lại. Em xin trân trọng cảm ơn!',
+      'Em xin cam đoan những thông tin và minh chứng gửi kèm là hoàn toàn đúng sự thật, đồng thời cam kết chủ động nộp đơn đăng ký thi ghép đúng thời hạn (trước thời điểm bắt đầu kỳ thi 02 tuần / 14 ngày) khi môn học được tổ chức thi trở lại. Em xin trân trọng cảm ơn!',
     showDepartmentApproval: true,
     departmentApprovalLabel: 'Phòng Đào tạo',
   },

@@ -117,7 +117,9 @@ export default function ExamsScreen({ user }) {
         if (user?.role === 'student') {
           const oppRes = await getDeferredExamOpportunities().catch(() => null);
           if (isMounted && oppRes?.success && Array.isArray(oppRes.data)) {
-            setMakeupReminders(oppRes.data.filter((o) => !o.alreadySubmitted));
+            setMakeupReminders(
+              oppRes.data.filter((o) => !o.alreadySubmitted && o.isRegistrationOpen !== false)
+            );
           }
         }
       } catch (err) {
@@ -143,7 +145,9 @@ export default function ExamsScreen({ user }) {
     if (user?.role === 'student') {
       const oppRes = await getDeferredExamOpportunities().catch(() => null);
       if (oppRes?.success && Array.isArray(oppRes.data)) {
-        setMakeupReminders(oppRes.data.filter((o) => !o.alreadySubmitted));
+        setMakeupReminders(
+          oppRes.data.filter((o) => !o.alreadySubmitted && o.isRegistrationOpen !== false)
+        );
       }
     }
     setRefreshing(false);
@@ -321,7 +325,7 @@ export default function ExamsScreen({ user }) {
         }
         ListHeaderComponent={
           <>
-            {/* Thẻ nhắc nộp đơn thi ghép sớm (trước kỳ thi 2-3 tuần) */}
+            {/* Thẻ nhắc nộp đơn thi ghép đúng hạn (trước ngày bắt đầu kỳ thi 14 ngày) */}
             {makeupReminders.length > 0 && !searchQuery ? (() => {
               const hasCritical = makeupReminders.some((o) => o.urgency === 'critical');
               const hasUrgent = makeupReminders.some((o) => o.urgency === 'urgent' || o.urgency === 'recommended');
@@ -335,39 +339,47 @@ export default function ExamsScreen({ user }) {
                   <View style={styles.makeupBannerHead}>
                     <Ionicons name="alarm-outline" size={18} color={palette.accent} />
                     <Text style={[styles.makeupBannerTitle, { color: palette.title }]}>
-                      Nhắc đăng ký thi ghép sớm ({makeupReminders.length} môn hoãn thi)
+                      Đăng ký thi ghép ({makeupReminders.length} môn)
                     </Text>
                   </View>
                   <Text style={styles.makeupBannerNote}>
-                    Vui lòng nộp đơn trước kỳ thi 2–3 tuần để GVCN, BCN Khoa duyệt và Phòng Đào tạo kịp lập kế hoạch, danh sách thi gửi các đơn vị.
+                    Hạn nộp: trước ngày bắt đầu kỳ thi 14 ngày.
                   </Text>
-                  {makeupReminders.slice(0, 3).map((opp, idx) => (
-                    <View key={`${opp.courseCode}_${idx}`} style={styles.makeupItemRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.makeupCourseName} numberOfLines={1}>
-                          {opp.courseName} ({opp.courseCode})
-                        </Text>
-                        <Text style={styles.makeupMeta} numberOfLines={2}>
-                          {opp.recommendedDeadlineDate
-                            ? `Nên nộp trước ${formatViIsoDate(opp.recommendedDeadlineDate)}`
-                            : 'Nên nộp sớm trong học kỳ'}
-                          {opp.daysUntilExam != null ? ` • Còn ${opp.daysUntilExam} ngày tới kỳ thi` : ''}
-                        </Text>
+                  {makeupReminders.slice(0, 3).map((opp, idx) => {
+                    const deadlineIso = opp.registrationDeadlineDate || opp.recommendedDeadlineDate || '';
+                    const startIso = opp.examPeriodStartDate || opp.estimatedExamDate || '';
+                    return (
+                      <View key={`${opp.courseCode}_${idx}`} style={styles.makeupItemRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.makeupCourseName} numberOfLines={1}>
+                            {opp.courseName} ({opp.courseCode})
+                          </Text>
+                          <Text style={styles.makeupMeta} numberOfLines={2}>
+                            {deadlineIso
+                              ? opp.daysUntilDeadline === 0
+                                ? `Hạn chót hôm nay (${formatViIsoDate(deadlineIso)})`
+                                : `Hạn nộp: ${formatViIsoDate(deadlineIso)}${
+                                    opp.daysUntilDeadline != null ? ` (còn ${opp.daysUntilDeadline} ngày)` : ''
+                                  }`
+                              : 'Hạn nộp: trước kỳ thi 14 ngày'}
+                            {startIso ? ` • Thi từ ${formatViIsoDate(startIso)}` : ''}
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          style={[styles.makeupActionBtn, { backgroundColor: palette.accent }]}
+                          onPress={() =>
+                            navigation.navigate('OneStop', {
+                              prefillServiceCode: 'DANG_KY_THI_GHEP',
+                              prefillFormData: opp,
+                              prefillNonce: Date.now(),
+                            })
+                          }
+                        >
+                          <Text style={styles.makeupActionTxt}>Làm đơn</Text>
+                        </TouchableOpacity>
                       </View>
-                      <TouchableOpacity
-                        style={[styles.makeupActionBtn, { backgroundColor: palette.accent }]}
-                        onPress={() =>
-                          navigation.navigate('OneStop', {
-                            prefillServiceCode: 'DANG_KY_THI_GHEP',
-                            prefillFormData: opp,
-                            prefillNonce: Date.now(),
-                          })
-                        }
-                      >
-                        <Text style={styles.makeupActionTxt}>Làm đơn</Text>
-                      </TouchableOpacity>
-                    </View>
-                  ))}
+                    );
+                  })}
                 </View>
               );
             })() : null}

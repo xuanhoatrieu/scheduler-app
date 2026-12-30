@@ -5,11 +5,14 @@
  * Quy tắc nghiệp vụ TUAF:
  * - 1 tiết Lý thuyết (LT) = 1 giờ chuẩn
  * - 2 tiết Thực hành (TH) = 1 giờ chuẩn  (tức TH chia 2; hay 1 giờ chuẩn TH = 2 tiết TH)
- * - Tổng giờ chuẩn học phần: LT + (TH / 2)   (VD: 30 LT + 30 TH = 45 giờ chuẩn)
- * - Giới hạn LMS tối đa: <= 30% tổng giờ chuẩn (VD: 45 giờ chuẩn → tối đa 13.5 giờ chuẩn)
+ * - Tổng giờ chuẩn học phần: LT + (TH / 2)   (VD: 30 LT + 30 TH = 45 giờ chuẩn = 3 tín chỉ)
+ * - Giới hạn LMS tối đa: <= 1/3 (33.3%) tổng giờ chuẩn để chẵn tiết
+ *   (VD: môn 3 TC = 45 giờ chuẩn → tối đa 1 TC LMS = 15 giờ chuẩn; 2 TC = 30h → tối đa 10h; 4 TC = 60h → tối đa 20h)
  */
 
-const LMS_MAX_PERCENT = 30;
+const LMS_MAX_RATIO = 1 / 3;
+const LMS_MAX_RATIO_LABEL = '1/3';
+const LMS_MAX_PERCENT = Math.round(LMS_MAX_RATIO * 1000) / 10; // 33.3%
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -145,7 +148,7 @@ function summarizeClassLms({
   currentWeek = null
 } = {}) {
   const totalStandardHours = computeCourseTotalStandardHours(courseInfo);
-  const maxAllowedHours = Math.round(((totalStandardHours * LMS_MAX_PERCENT) / 100) * 100) / 100;
+  const maxAllowedHours = Math.round((totalStandardHours * LMS_MAX_RATIO) * 100) / 100;
 
   let registeredStandardHours = 0;
   let registeredTheoryPeriods = 0;
@@ -189,7 +192,9 @@ function summarizeClassLms({
     totalStandardHours > 0
       ? Math.round((registeredStandardHours / totalStandardHours) * 1000) / 10
       : 0;
-  const isOverLimit = totalStandardHours > 0 && registeredPercent > LMS_MAX_PERCENT;
+  // So sánh chính xác theo tỷ lệ 1/3 (tránh sai số làm tròn 33.3%): vượt khi registered > total / 3
+  const isOverLimit =
+    totalStandardHours > 0 && registeredStandardHours > totalStandardHours * LMS_MAX_RATIO + 1e-9;
 
   return {
     isCurrentSessionLms,
@@ -198,6 +203,7 @@ function summarizeClassLms({
     totalStandardHours,
     maxAllowedHours,
     maxAllowedPercent: LMS_MAX_PERCENT,
+    maxAllowedRatioLabel: LMS_MAX_RATIO_LABEL,
     registeredStandardHours,
     registeredTheoryPeriods,
     registeredPracticePeriods,
@@ -208,6 +214,8 @@ function summarizeClassLms({
 }
 
 module.exports = {
+  LMS_MAX_RATIO,
+  LMS_MAX_RATIO_LABEL,
   LMS_MAX_PERCENT,
   toUtcDayMs,
   computeStudyWeek,

@@ -26,6 +26,27 @@ const DEFER_REASONS = [
   'Lý do chính đáng khác',
 ];
 
+const formatViIso = (val) => {
+  if (!val || typeof val !== 'string') return '';
+  const m = val.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : val;
+};
+
+const parseFlexibleIso = (val) => {
+  if (!val || typeof val !== 'string') return '';
+  const str = val.trim();
+  const ymd = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (ymd) return `${ymd[1]}-${String(ymd[2]).padStart(2, '0')}-${String(ymd[3]).padStart(2, '0')}`;
+  const dmy = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
+  return '';
+};
+
+const getVnTodayIso = () => {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  return vn.toISOString().split('T')[0];
+};
+
 const ATTACHMENT_PICKER_HTML = `<!DOCTYPE html>
 <html lang="vi">
 <head>
@@ -131,8 +152,8 @@ export default function ExamOneStopModal({
     setShowManualDefer(false);
     setShowManualMakeup(false);
 
-    // Pre-select nếu đi từ banner / Push Notification nhắc thi ghép
-    if (initialTab === 'makeup' && prefillMakeupOpp) {
+    // Pre-select nếu đi từ banner / Push Notification nhắc thi ghép (chỉ pre-select đợt còn hạn nộp)
+    if (initialTab === 'makeup' && prefillMakeupOpp && prefillMakeupOpp.isRegistrationOpen !== false) {
       const key = prefillMakeupOpp.courseCode || prefillMakeupOpp.courseName;
       setSelectedMakeupMap({
         [key]: {
@@ -144,6 +165,10 @@ export default function ExamOneStopModal({
           examBatchName: prefillMakeupOpp.examBatchName || '',
           idThi: prefillMakeupOpp.idThi || null,
           examDate: prefillMakeupOpp.examDate || '',
+          examStartDate: prefillMakeupOpp.examStartDate || prefillMakeupOpp.startDate || '',
+          examEndDate: prefillMakeupOpp.examEndDate || prefillMakeupOpp.endDate || '',
+          examPeriodStartDate: prefillMakeupOpp.examPeriodStartDate || prefillMakeupOpp.examStartDate || '',
+          registrationDeadlineDate: prefillMakeupOpp.registrationDeadlineDate || prefillMakeupOpp.recommendedDeadlineDate || '',
           examPeriod: prefillMakeupOpp.examPeriod || '',
           examClassName: prefillMakeupOpp.examClassName || '',
           deferredTerm: prefillMakeupOpp.deferredTerm || '',
@@ -155,12 +180,16 @@ export default function ExamOneStopModal({
     }
     setSelectedDeferKeys({});
     setManualDeferExams([]);
-    if (upcomingBatches.length > 0 && !manualMakeupBatchId) {
-      setManualMakeupBatchId(upcomingBatches[0].idDotThi);
+    const firstOpenBatch = upcomingBatches.find((b) => b.isRegistrationOpen !== false);
+    if (firstOpenBatch) {
+      setManualMakeupBatchId(firstOpenBatch.idDotThi);
+    } else {
+      setManualMakeupBatchId(null);
     }
-  }, [visible, initialTab, prefillMakeupOpp]);
+  }, [visible, initialTab, prefillMakeupOpp, upcomingBatches]);
 
   const toggleDeferExam = (exam) => {
+    if (exam.isDeferOpen === false) return;
     const key = String(exam.idThi || `${exam.courseCode}_${exam.examDate}`);
     setSelectedDeferKeys((prev) => {
       const next = { ...prev };
@@ -175,11 +204,19 @@ export default function ExamOneStopModal({
       Alert.alert('Thiếu tên môn', 'Vui lòng nhập tên học phần muốn xin hoãn thi.');
       return;
     }
+    const parsedIso = parseFlexibleIso(manualDeferDate);
+    if (parsedIso && parsedIso < getVnTodayIso()) {
+      Alert.alert(
+        'Hết hạn xin hoãn thi',
+        `Môn thi ngày ${formatViIso(parsedIso)} đã qua. Chỉ tiếp nhận đơn xin hoãn đến hết ngày thi.`
+      );
+      return;
+    }
     const item = {
       idThi: null,
       courseCode: manualDeferCode.trim().toUpperCase(),
       courseName: manualDeferName.trim(),
-      examDate: manualDeferDate.trim() || 'Theo lịch thi',
+      examDate: parsedIso || manualDeferDate.trim() || 'Theo lịch thi',
       examBatchName: 'Nhập bổ sung',
     };
     setManualDeferExams((prev) => [...prev, item]);
@@ -195,29 +232,44 @@ export default function ExamOneStopModal({
       const next = { ...prev };
       if (next[key]) {
         delete next[key];
-      } else {
-        const firstOpt = (course.upcomingOptions || [])[0];
-        const fallbackBatch = upcomingBatches[0];
-        next[key] = {
-          idMon: course.idMon || firstOpt?.idMon || null,
-          courseCode: course.courseCode || '',
-          courseName: course.courseName || '',
-          idDotThi: firstOpt?.idDotThi || fallbackBatch?.idDotThi || null,
-          examBatchCode: firstOpt?.examBatchCode || fallbackBatch?.examBatchCode || '',
-          examBatchName: firstOpt?.examBatchName || fallbackBatch?.examBatchName || '',
-          idThi: firstOpt?.idThi || null,
-          examDate: firstOpt?.examDate || '',
-          examPeriod: firstOpt?.examPeriod || '',
-          examClassName: firstOpt?.examClassName || '',
-          deferredTerm: course.deferredTerm || '',
-          deferredReason: course.deferredReason || '',
-        };
+        return next;
       }
+      const openOpts = (course.upcomingOptions || []).filter((o) => o.isRegistrationOpen !== false);
+      const firstOpt = openOpts[0];
+      const fallbackBatch = upcomingBatches.find((b) => b.isRegistrationOpen !== false);
+      const chosen = firstOpt || fallbackBatch;
+      if (!chosen) {
+        Alert.alert(
+          'Đã hết hạn nộp đơn',
+          course.closedReason ||
+            'Hiện chưa có đợt thi nào còn hạn nộp đơn (trước thời điểm bắt đầu kỳ thi 14 ngày) cho học phần này.'
+        );
+        return prev;
+      }
+      next[key] = {
+        idMon: course.idMon || firstOpt?.idMon || null,
+        courseCode: course.courseCode || '',
+        courseName: course.courseName || '',
+        idDotThi: chosen.idDotThi || null,
+        examBatchCode: chosen.examBatchCode || '',
+        examBatchName: chosen.examBatchName || '',
+        idThi: firstOpt?.idThi || null,
+        examDate: firstOpt?.examDate || '',
+        examStartDate: chosen.examStartDate || chosen.startDate || '',
+        examEndDate: chosen.examEndDate || chosen.endDate || '',
+        examPeriodStartDate: chosen.examPeriodStartDate || chosen.examStartDate || chosen.startDate || '',
+        registrationDeadlineDate: chosen.registrationDeadlineDate || chosen.recommendedDeadlineDate || '',
+        examPeriod: firstOpt?.examPeriod || '',
+        examClassName: firstOpt?.examClassName || '',
+        deferredTerm: course.deferredTerm || '',
+        deferredReason: course.deferredReason || '',
+      };
       return next;
     });
   };
 
   const selectBatchForCourse = (courseKey, opt) => {
+    if (opt?.isRegistrationOpen === false) return;
     setSelectedMakeupMap((prev) => {
       const cur = prev[courseKey];
       if (!cur) return prev;
@@ -230,6 +282,10 @@ export default function ExamOneStopModal({
           examBatchName: opt.examBatchName || '',
           idThi: opt.idThi || null,
           examDate: opt.examDate || '',
+          examStartDate: opt.examStartDate || opt.startDate || '',
+          examEndDate: opt.examEndDate || opt.endDate || '',
+          examPeriodStartDate: opt.examPeriodStartDate || opt.examStartDate || opt.startDate || '',
+          registrationDeadlineDate: opt.registrationDeadlineDate || opt.recommendedDeadlineDate || '',
           examPeriod: opt.examPeriod || '',
           examClassName: opt.examClassName || '',
         },
@@ -242,7 +298,16 @@ export default function ExamOneStopModal({
       Alert.alert('Thiếu tên môn', 'Vui lòng nhập tên học phần đăng ký thi ghép.');
       return;
     }
-    const chosenBatch = upcomingBatches.find((b) => b.idDotThi === manualMakeupBatchId) || upcomingBatches[0];
+    const chosenBatch =
+      upcomingBatches.find((b) => b.idDotThi === manualMakeupBatchId && b.isRegistrationOpen !== false) ||
+      upcomingBatches.find((b) => b.isRegistrationOpen !== false);
+    if (!chosenBatch) {
+      Alert.alert(
+        'Đã hết hạn nộp đơn',
+        'Các đợt thi hiện tại đều đã quá hạn nộp đơn đăng ký thi ghép (quy định trước ngày bắt đầu kỳ thi 14 ngày).'
+      );
+      return;
+    }
     const key = manualMakeupCode.trim().toUpperCase() || `manual_${Date.now()}`;
     setSelectedMakeupMap((prev) => ({
       ...prev,
@@ -250,11 +315,15 @@ export default function ExamOneStopModal({
         idMon: null,
         courseCode: manualMakeupCode.trim().toUpperCase(),
         courseName: manualMakeupName.trim(),
-        idDotThi: chosenBatch?.idDotThi || null,
-        examBatchCode: chosenBatch?.examBatchCode || '',
-        examBatchName: chosenBatch?.examBatchName || 'Đợt thi sắp tới',
+        idDotThi: chosenBatch.idDotThi || null,
+        examBatchCode: chosenBatch.examBatchCode || '',
+        examBatchName: chosenBatch.examBatchName || 'Đợt thi sắp tới',
         idThi: null,
-        examDate: chosenBatch?.startDate || '',
+        examDate: '',
+        examStartDate: chosenBatch.startDate || '',
+        examEndDate: chosenBatch.endDate || '',
+        examPeriodStartDate: chosenBatch.examPeriodStartDate || chosenBatch.startDate || '',
+        registrationDeadlineDate: chosenBatch.registrationDeadlineDate || chosenBatch.recommendedDeadlineDate || '',
         examPeriod: '',
         examClassName: '',
         deferredTerm: '',
@@ -357,6 +426,10 @@ export default function ExamOneStopModal({
               },
             ]
           );
+          return;
+        }
+        if (res.code === 'MAKEUP_DEADLINE_PASSED' || res.code === 'DEFER_DEADLINE_PASSED') {
+          Alert.alert('Đã hết hạn nộp đơn', res.message);
           return;
         }
         Alert.alert('Chưa thể nộp hồ sơ', res.message);
@@ -497,6 +570,13 @@ export default function ExamOneStopModal({
               {/* ================= TAB 1: XIN HOÃN THI ================= */}
               {tab === 'defer' ? (
                 <View>
+                  <View style={styles.deadlineRuleBanner}>
+                    <Ionicons name="time-outline" size={16} color="#b45309" style={{ marginTop: 1 }} />
+                    <Text style={styles.deadlineRuleTxt}>
+                      Hạn nộp đơn xin hoãn thi: <Text style={{ fontWeight: '800' }}>đến hết ngày thi (23:59)</Text>.
+                    </Text>
+                  </View>
+
                   <View style={styles.secRow}>
                     <Text style={styles.secTitle}>
                       1. Chọn các môn xin hoãn thi ({selectedDeferList.length} môn)
@@ -515,31 +595,65 @@ export default function ExamOneStopModal({
                   ) : (
                     deferrableExams.map((ex, idx) => {
                       const key = String(ex.idThi || `${ex.courseCode}_${ex.examDate}`);
-                      const checked = Boolean(selectedDeferKeys[key]);
+                      const isOpen = ex.isDeferOpen !== false;
+                      const checked = isOpen && Boolean(selectedDeferKeys[key]);
+                      const examVi = formatViIso(ex.examDate);
                       return (
                         <TouchableOpacity
                           key={`${key}_${idx}`}
-                          style={[styles.examCard, checked && styles.examCardChecked]}
+                          style={[
+                            styles.examCard,
+                            checked && styles.examCardChecked,
+                            !isOpen && styles.examCardLocked,
+                          ]}
+                          disabled={!isOpen}
                           onPress={() => toggleDeferExam(ex)}
                           activeOpacity={0.8}
                         >
                           <Ionicons
-                            name={checked ? 'checkbox' : 'square-outline'}
+                            name={!isOpen ? 'lock-closed' : checked ? 'checkbox' : 'square-outline'}
                             size={20}
-                            color={checked ? Colors.primary : '#94a3b8'}
+                            color={!isOpen ? '#dc2626' : checked ? Colors.primary : '#94a3b8'}
                           />
                           <View style={{ flex: 1 }}>
-                            <Text style={styles.examName}>
-                              {ex.courseName} {ex.courseCode ? `(${ex.courseCode})` : ''}
-                            </Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                              <Text style={[styles.examName, !isOpen && { color: '#64748b' }]}>
+                                {ex.courseName} {ex.courseCode ? `(${ex.courseCode})` : ''}
+                              </Text>
+                              {!isOpen ? (
+                                <View style={styles.closedBadge}>
+                                  <Text style={styles.closedBadgeTxt}>Hết hạn</Text>
+                                </View>
+                              ) : ex.daysUntilExam === 0 ? (
+                                <View style={styles.urgentBadge}>
+                                  <Text style={styles.urgentBadgeTxt}>Hạn cuối hôm nay</Text>
+                                </View>
+                              ) : null}
+                            </View>
                             <Text style={styles.examMeta}>
-                              📅 {ex.examDate || 'Chưa rõ ngày'}
+                              📅 {examVi || 'Chưa rõ ngày'}
                               {ex.examPeriod ? ` • ${ex.examPeriod}` : ''}
                               {ex.examRoom ? ` • Phòng ${ex.examRoom}` : ''}
                               {ex.sbd ? ` • SBD ${ex.sbd}` : ''}
                             </Text>
                             {ex.examBatchName ? (
                               <Text style={styles.examBatch}>{ex.examBatchName}</Text>
+                            ) : null}
+                            {!isOpen ? (
+                              <Text style={styles.closedReasonTxt}>
+                                {ex.deferClosedReason || `Quá ngày thi ${examVi} — không thể xin hoãn thi.`}
+                              </Text>
+                            ) : examVi ? (
+                              <Text
+                                style={[
+                                  styles.openDeadlineTxt,
+                                  ex.daysUntilExam === 0 && { color: '#dc2626' },
+                                ]}
+                              >
+                                {ex.daysUntilExam === 0
+                                  ? `Hạn nộp: hết hôm nay (${examVi})`
+                                  : `Hạn xin hoãn: hết ngày ${examVi}${ex.daysUntilExam != null ? ` (còn ${ex.daysUntilExam} ngày)` : ''}`}
+                              </Text>
                             ) : null}
                           </View>
                         </TouchableOpacity>
@@ -649,10 +763,10 @@ export default function ExamOneStopModal({
               ) : (
                 /* ================= TAB 2: ĐĂNG KÝ THI GHÉP ================= */
                 <View>
-                  <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, backgroundColor: '#fffbeb', borderWidth: 1, borderColor: '#fde68a', borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                  <View style={styles.deadlineRuleBanner}>
                     <Ionicons name="time-outline" size={16} color="#b45309" style={{ marginTop: 1 }} />
-                    <Text style={{ flex: 1, fontSize: 12, color: '#92400e', lineHeight: 17 }}>
-                      Nên nộp đơn <Text style={{ fontWeight: '700' }}>trước kỳ thi 2–3 tuần</Text> để Phòng Đào tạo kịp lập kế hoạch và danh sách thi.
+                    <Text style={styles.deadlineRuleTxt}>
+                      Hạn nộp đơn thi ghép: <Text style={{ fontWeight: '800' }}>trước ngày bắt đầu kỳ thi 14 ngày</Text>.
                     </Text>
                   </View>
 
@@ -680,30 +794,50 @@ export default function ExamOneStopModal({
                         (course.upcomingOptions || []).length > 0
                           ? course.upcomingOptions
                           : upcomingBatches.slice(0, 6);
+                      const openChoices = batchChoices.filter((o) => o.isRegistrationOpen !== false);
+                      const closedChoices = batchChoices.filter((o) => o.isRegistrationOpen === false);
+                      const canRegisterCourse = openChoices.length > 0;
+                      const deadlineIso = course.registrationDeadlineDate || course.recommendedDeadlineDate || '';
+                      const startIso = course.examPeriodStartDate || course.estimatedExamDate || '';
 
                       return (
                         <View
                           key={`${key}_${idx}`}
-                          style={[styles.makeupCard, checked && styles.examCardChecked]}
+                          style={[
+                            styles.makeupCard,
+                            checked && styles.examCardChecked,
+                            !canRegisterCourse && !course.alreadySubmitted && styles.examCardLocked,
+                          ]}
                         >
                           <TouchableOpacity
                             style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}
+                            disabled={!canRegisterCourse}
                             onPress={() => toggleDeferredCourse(course)}
                             activeOpacity={0.8}
                           >
                             <Ionicons
-                              name={checked ? 'checkbox' : 'square-outline'}
+                              name={
+                                !canRegisterCourse
+                                  ? 'lock-closed'
+                                  : checked
+                                  ? 'checkbox'
+                                  : 'square-outline'
+                              }
                               size={20}
-                              color={checked ? Colors.primary : '#94a3b8'}
+                              color={!canRegisterCourse ? '#dc2626' : checked ? Colors.primary : '#94a3b8'}
                             />
                             <View style={{ flex: 1 }}>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <Text style={styles.examName}>
+                                <Text style={[styles.examName, !canRegisterCourse && { color: '#64748b' }]}>
                                   {course.courseName} {course.courseCode ? `(${course.courseCode})` : ''}
                                 </Text>
                                 {course.alreadySubmitted ? (
                                   <View style={{ backgroundColor: '#dcfce7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
                                     <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#15803d' }}>Đã nộp đơn</Text>
+                                  </View>
+                                ) : !canRegisterCourse ? (
+                                  <View style={styles.closedBadge}>
+                                    <Text style={styles.closedBadgeTxt}>Hết hạn đợt hiện tại</Text>
                                   </View>
                                 ) : null}
                               </View>
@@ -711,52 +845,118 @@ export default function ExamOneStopModal({
                                 Đã hoãn: {course.deferredTerm || 'Đợt trước'}
                                 {course.source === 'app_request' ? ' • Từ đơn trên App' : ''}
                               </Text>
-                              {!course.alreadySubmitted && course.recommendedDeadlineDate ? (
+                              {!course.alreadySubmitted && canRegisterCourse && deadlineIso ? (
                                 <Text
                                   style={{
                                     fontSize: 11.5,
                                     fontWeight: '700',
-                                    color: course.urgency === 'critical' || course.urgency === 'urgent' ? '#dc2626' : '#b45309',
+                                    color:
+                                      course.urgency === 'critical' || course.urgency === 'urgent'
+                                        ? '#dc2626'
+                                        : '#15803d',
                                     marginTop: 3,
                                   }}
                                 >
-                                  Nên nộp trước {course.recommendedDeadlineDate.split('-').reverse().join('/')}
-                                  {course.daysUntilExam != null ? ` (còn ${course.daysUntilExam} ngày tới kỳ thi)` : ''}
+                                  {course.daysUntilDeadline === 0
+                                    ? `⚠️ Hạn chót hôm nay (${formatViIso(deadlineIso)})`
+                                    : `Hạn nộp: ${formatViIso(deadlineIso)}${
+                                        course.daysUntilDeadline != null ? ` (còn ${course.daysUntilDeadline} ngày)` : ''
+                                      }`}
+                                  {startIso ? ` • Thi từ ${formatViIso(startIso)}` : ''}
+                                </Text>
+                              ) : !course.alreadySubmitted && !canRegisterCourse ? (
+                                <Text style={styles.closedReasonTxt}>
+                                  {course.closedReason || 'Các đợt thi hiện có đều đã quá hạn nộp đơn (trước kỳ thi 14 ngày).'}
                                 </Text>
                               ) : null}
                             </View>
                           </TouchableOpacity>
 
-                          {checked && batchChoices.length > 0 && (
-                            <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#dcfce7' }}>
-                              <Text style={styles.miniLbl}>Chọn đợt thi / ca thi muốn ghép:</Text>
-                              {batchChoices.slice(0, 5).map((opt, bIdx) => {
+                          {(checked || !canRegisterCourse) && batchChoices.length > 0 && (
+                            <View style={{ marginTop: 10, paddingTop: 8, borderTopWidth: 1, borderTopColor: checked ? '#dcfce7' : '#e2e8f0' }}>
+                              <Text style={styles.miniLbl}>
+                                {canRegisterCourse
+                                  ? 'Chọn đợt thi / ca thi muốn ghép:'
+                                  : 'Trạng thái các đợt thi liên quan:'}
+                              </Text>
+                              {[...openChoices.slice(0, 4), ...closedChoices.slice(0, 2)].map((opt, bIdx) => {
+                                const isOptOpen = opt.isRegistrationOpen !== false;
                                 const isOptActive =
+                                  isOptOpen &&
                                   selectedEntry?.idDotThi === opt.idDotThi &&
                                   (selectedEntry?.idThi || null) === (opt.idThi || null);
+                                const optStartIso = opt.examPeriodStartDate || opt.examStartDate || opt.startDate || '';
+                                const optEndIso = opt.examEndDate || opt.endDate || '';
+                                const optDeadlineIso = opt.registrationDeadlineDate || opt.recommendedDeadlineDate || '';
                                 return (
                                   <TouchableOpacity
                                     key={`${opt.idDotThi}_${opt.idThi || bIdx}`}
-                                    style={[styles.batchOpt, isOptActive && styles.batchOptActive]}
+                                    style={[
+                                      styles.batchOpt,
+                                      isOptActive && styles.batchOptActive,
+                                      !isOptOpen && styles.batchOptLocked,
+                                    ]}
+                                    disabled={!isOptOpen}
                                     onPress={() => selectBatchForCourse(key, opt)}
                                   >
                                     <Ionicons
-                                      name={isOptActive ? 'radio-button-on' : 'radio-button-off'}
+                                      name={
+                                        !isOptOpen
+                                          ? 'lock-closed'
+                                          : isOptActive
+                                          ? 'radio-button-on'
+                                          : 'radio-button-off'
+                                      }
                                       size={16}
-                                      color={isOptActive ? Colors.primary : '#64748b'}
+                                      color={!isOptOpen ? '#dc2626' : isOptActive ? Colors.primary : '#64748b'}
                                     />
                                     <View style={{ flex: 1 }}>
-                                      <Text style={[styles.batchOptName, isOptActive && { color: Colors.primary }]}>
-                                        {opt.examBatchName}
-                                      </Text>
+                                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                        <Text
+                                          style={[
+                                            styles.batchOptName,
+                                            isOptActive && { color: Colors.primary },
+                                            !isOptOpen && { color: '#64748b' },
+                                          ]}
+                                        >
+                                          {opt.examBatchName}
+                                        </Text>
+                                        {!isOptOpen ? (
+                                          <View style={styles.closedBadge}>
+                                            <Text style={styles.closedBadgeTxt}>Hết hạn</Text>
+                                          </View>
+                                        ) : null}
+                                      </View>
                                       <Text style={styles.batchOptMeta}>
+                                        {optStartIso
+                                          ? `Kỳ thi: ${formatViIso(optStartIso)}${optEndIso ? ` → ${formatViIso(optEndIso)}` : ''}`
+                                          : ''}
                                         {opt.examDate
-                                          ? `📅 Ngày thi: ${opt.examDate}${opt.examPeriod ? ` • ${opt.examPeriod}` : ''}`
-                                          : opt.startDate || opt.examStartDate
-                                          ? `Từ ${opt.startDate || opt.examStartDate} đến ${opt.endDate || opt.examEndDate}`
+                                          ? `${optStartIso ? ' • ' : ''}Ngày thi: ${formatViIso(opt.examDate)}${opt.examPeriod ? ` (${opt.examPeriod})` : ''}`
                                           : ''}
                                         {opt.examClassName ? `\nLớp HP: ${opt.examClassName}` : ''}
                                       </Text>
+                                      {!isOptOpen ? (
+                                        <Text style={styles.closedReasonTxt}>
+                                          {opt.closedReason ||
+                                            (optDeadlineIso
+                                              ? `Hạn nộp: ${formatViIso(optDeadlineIso)} (trước kỳ thi 14 ngày).`
+                                              : 'Quá hạn nộp (trước kỳ thi 14 ngày).')}
+                                        </Text>
+                                      ) : optDeadlineIso ? (
+                                        <Text
+                                          style={[
+                                            styles.openDeadlineTxt,
+                                            (opt.urgency === 'critical' || opt.urgency === 'urgent') && { color: '#dc2626' },
+                                          ]}
+                                        >
+                                          {opt.daysUntilDeadline === 0
+                                            ? `⚠️ Hạn chót hôm nay (${formatViIso(optDeadlineIso)})`
+                                            : `Hạn nộp: ${formatViIso(optDeadlineIso)}${
+                                                opt.daysUntilDeadline != null ? ` (còn ${opt.daysUntilDeadline} ngày)` : ''
+                                              }`}
+                                        </Text>
+                                      ) : null}
                                     </View>
                                   </TouchableOpacity>
                                 );
@@ -821,23 +1021,58 @@ export default function ExamOneStopModal({
                         <View style={{ marginTop: 8 }}>
                           <Text style={styles.miniLbl}>Chọn đợt thi sắp mở:</Text>
                           {upcomingBatches.slice(0, 6).map((b) => {
-                            const active = manualMakeupBatchId === b.idDotThi;
+                            const isBatchOpen = b.isRegistrationOpen !== false;
+                            const active = isBatchOpen && manualMakeupBatchId === b.idDotThi;
+                            const bDeadlineIso = b.registrationDeadlineDate || b.recommendedDeadlineDate || '';
                             return (
                               <TouchableOpacity
                                 key={b.idDotThi}
-                                style={[styles.batchOpt, active && styles.batchOptActive]}
+                                style={[
+                                  styles.batchOpt,
+                                  active && styles.batchOptActive,
+                                  !isBatchOpen && styles.batchOptLocked,
+                                ]}
+                                disabled={!isBatchOpen}
                                 onPress={() => setManualMakeupBatchId(b.idDotThi)}
                               >
                                 <Ionicons
-                                  name={active ? 'radio-button-on' : 'radio-button-off'}
+                                  name={
+                                    !isBatchOpen
+                                      ? 'lock-closed'
+                                      : active
+                                      ? 'radio-button-on'
+                                      : 'radio-button-off'
+                                  }
                                   size={16}
-                                  color={active ? Colors.primary : '#64748b'}
+                                  color={!isBatchOpen ? '#dc2626' : active ? Colors.primary : '#64748b'}
                                 />
                                 <View style={{ flex: 1 }}>
-                                  <Text style={styles.batchOptName}>{b.examBatchName}</Text>
+                                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                    <Text style={[styles.batchOptName, !isBatchOpen && { color: '#64748b' }]}>
+                                      {b.examBatchName}
+                                    </Text>
+                                    {!isBatchOpen ? (
+                                      <View style={styles.closedBadge}>
+                                        <Text style={styles.closedBadgeTxt}>Hết hạn</Text>
+                                      </View>
+                                    ) : null}
+                                  </View>
                                   <Text style={styles.batchOptMeta}>
-                                    HK{b.hocKy} ({b.namHoc}) • {b.startDate} → {b.endDate}
+                                    HK{b.hocKy} ({b.namHoc}) • {formatViIso(b.startDate)} → {formatViIso(b.endDate)}
                                   </Text>
+                                  {!isBatchOpen ? (
+                                    <Text style={styles.closedReasonTxt}>
+                                      {b.closedReason ||
+                                        (bDeadlineIso
+                                          ? `Hạn nộp: ${formatViIso(bDeadlineIso)} (trước kỳ thi 14 ngày).`
+                                          : 'Quá hạn nộp đơn.')}
+                                    </Text>
+                                  ) : bDeadlineIso ? (
+                                    <Text style={styles.openDeadlineTxt}>
+                                      Hạn nộp: {formatViIso(bDeadlineIso)}
+                                      {b.daysUntilDeadline != null ? ` (còn ${b.daysUntilDeadline} ngày)` : ''}
+                                    </Text>
+                                  ) : null}
                                 </View>
                               </TouchableOpacity>
                             );
@@ -1036,6 +1271,36 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   examCardChecked: { backgroundColor: '#f0fdf4', borderColor: '#86efac' },
+  examCardLocked: { backgroundColor: '#f8fafc', borderColor: '#fecaca', opacity: 0.78 },
+  deadlineRuleBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#fde68a',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 12,
+  },
+  deadlineRuleTxt: { flex: 1, fontSize: 12, color: '#92400e', lineHeight: 17 },
+  closedBadge: {
+    backgroundColor: '#fee2e2',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  closedBadgeTxt: { fontSize: 10, fontWeight: '800', color: '#b91c1c' },
+  urgentBadge: {
+    backgroundColor: '#ffedd5',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  urgentBadgeTxt: { fontSize: 10, fontWeight: '800', color: '#c2410c' },
+  closedReasonTxt: { fontSize: 11, fontWeight: '600', color: '#b91c1c', marginTop: 4, lineHeight: 15 },
+  openDeadlineTxt: { fontSize: 11, fontWeight: '700', color: '#15803d', marginTop: 3 },
+  batchOptLocked: { backgroundColor: '#f8fafc', borderColor: '#fecaca', opacity: 0.76 },
   examName: { fontSize: 13.5, fontWeight: '700', color: '#0f172a' },
   examMeta: { fontSize: 11.5, color: '#475569', marginTop: 3 },
   examBatch: { fontSize: 11, color: '#0369a1', fontWeight: '600', marginTop: 3 },

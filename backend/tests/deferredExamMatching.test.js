@@ -10,6 +10,8 @@ const {
   buildPlannedUpcomingBatches,
   buildExamBatchDisplayName,
   evaluateMakeupDeadlineWindow,
+  evaluateDeferDeadlineWindow,
+  validateExamOneStopSubmission,
   extractSubmittedMakeupCourseCodes,
   matchDeferredExamsWithUpcomingBatches,
   buildDeferredExamPush,
@@ -89,7 +91,8 @@ test('deferredExamService: khớp môn hoãn thi với đợt thi sắp tới v�
   const opps = matchDeferredExamsWithUpcomingBatches({
     deferredRows,
     upcomingBatchCourses,
-    passedCourseCodes
+    passedCourseCodes,
+    now: new Date('2026-12-30T02:00:00Z')
   });
 
   assert.equal(opps.length, 1);
@@ -150,7 +153,8 @@ test('deferredExamService: báo thi ghép ngay khi môn đang tổ chức trong 
     deferredRows,
     upcomingBatchCourses: [],
     activeTermCourses,
-    passedCourseCodes: new Set()
+    passedCourseCodes: new Set(),
+    now: new Date('2026-12-30T02:00:00Z')
   });
 
   assert.equal(opps.length, 1);
@@ -164,40 +168,64 @@ test('deferredExamService: báo thi ghép ngay khi môn đang tổ chức trong 
   assert.ok(push.body.includes('4 lớp HP'));
 });
 
-test('deferredExamService: evaluateMakeupDeadlineWindow tính chuẩn 4 mốc nhắc trước kỳ thi (đầu kỳ, 3 tuần, 2 tuần, nhắc chót)', () => {
-  const opp = { examStartDate: '2027-01-25' };
+test('deferredExamService: evaluateMakeupDeadlineWindow tính hạn cứng 14 ngày trước ngày bắt đầu kỳ thi (mọi hệ) và đóng khi < 14 ngày hoặc kỳ thi đã bắt đầu', () => {
+  const opp = { examStartDate: '2027-01-25', examEndDate: '2027-02-05', examDate: '2027-02-02' };
 
-  // Còn 35 ngày (> 3 tuần) -> early_notice
+  // Còn 35 ngày tới ngày bắt đầu kỳ thi (còn 21 ngày tới hạn 11/01/2027) -> early_notice, mở đăng ký
   const wEarly = evaluateMakeupDeadlineWindow(opp, new Date('2026-12-21T02:00:00Z'));
+  assert.equal(wEarly.examPeriodStartDate, '2027-01-25'); // Luôn lấy ngày bắt đầu kỳ thi, KHÔNG lấy examDate 02/02
   assert.equal(wEarly.daysUntilExam, 35);
+  assert.equal(wEarly.registrationDeadlineDate, '2027-01-11');
   assert.equal(wEarly.recommendedDeadlineDate, '2027-01-11');
+  assert.equal(wEarly.daysUntilDeadline, 21);
+  assert.equal(wEarly.isRegistrationOpen, true);
   assert.equal(wEarly.reminderStage, 'early_notice');
   assert.equal(wEarly.urgency, 'info');
 
-  // Còn 19 ngày (khung 3 tuần: 15-21 ngày) -> window_3w
-  const w3w = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-06T02:00:00Z'));
-  assert.equal(w3w.daysUntilExam, 19);
-  assert.equal(w3w.reminderStage, 'window_3w');
-  assert.equal(w3w.urgency, 'recommended');
+  // Còn 12 ngày tới hạn chót (26 ngày tới kỳ thi) -> open_window
+  const wOpen = evaluateMakeupDeadlineWindow(opp, new Date('2026-12-30T02:00:00Z'));
+  assert.equal(wOpen.daysUntilDeadline, 12);
+  assert.equal(wOpen.isRegistrationOpen, true);
+  assert.equal(wOpen.reminderStage, 'open_window');
+  assert.equal(wOpen.urgency, 'recommended');
 
-  // Còn 13 ngày (khung 2 tuần: 11-14 ngày) -> window_2w
-  const w2w = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-12T02:00:00Z'));
-  assert.equal(w2w.daysUntilExam, 13);
-  assert.equal(w2w.reminderStage, 'window_2w');
-  assert.equal(w2w.urgency, 'urgent');
+  // Còn 5 ngày tới hạn chót (19 ngày tới kỳ thi) -> deadline_soon
+  const wSoon = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-06T02:00:00Z'));
+  assert.equal(wSoon.daysUntilDeadline, 5);
+  assert.equal(wSoon.isRegistrationOpen, true);
+  assert.equal(wSoon.reminderStage, 'deadline_soon');
+  assert.equal(wSoon.urgency, 'urgent');
 
-  // Còn 7 ngày (<= 10 ngày) -> final_call
-  const wFinal = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-18T02:00:00Z'));
-  assert.equal(wFinal.daysUntilExam, 7);
-  assert.equal(wFinal.reminderStage, 'final_call');
-  assert.equal(wFinal.urgency, 'critical');
+  // Đúng ngày hạn chót 11/01/2027 (còn 14 ngày tới kỳ thi, 0 ngày tới hạn) -> final_call, VẪN MỞ đến hết ngày
+  const wLastDay = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-11T16:50:00Z')); // 23:50 giờ VN
+  assert.equal(wLastDay.daysUntilExam, 14);
+  assert.equal(wLastDay.daysUntilDeadline, 0);
+  assert.equal(wLastDay.isRegistrationOpen, true);
+  assert.equal(wLastDay.reminderStage, 'final_call');
+  assert.equal(wLastDay.urgency, 'critical');
 
-  // Đã qua ngày thi -> past_exam
-  const wPast = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-27T02:00:00Z'));
+  // Quá hạn 1 ngày (12/01/2027, còn 13 ngày tới kỳ thi) -> registration_closed (ĐÓNG!)
+  const wClosedBeforeStart = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-12T02:00:00Z'));
+  assert.equal(wClosedBeforeStart.daysUntilExam, 13);
+  assert.equal(wClosedBeforeStart.daysUntilDeadline, -1);
+  assert.equal(wClosedBeforeStart.isRegistrationOpen, false);
+  assert.equal(wClosedBeforeStart.reminderStage, 'registration_closed');
+  assert.equal(wClosedBeforeStart.urgency, 'closed');
+  assert.ok(wClosedBeforeStart.closedReason.includes('11/01/2027'));
+
+  // Kỳ thi đã bắt đầu (26/01/2027) dù môn còn 7 ngày nữa mới thi (02/02/2027) -> registration_closed (KHÔNG fallback Den_ngay!)
+  const wOngoing = evaluateMakeupDeadlineWindow(opp, new Date('2027-01-26T02:00:00Z'));
+  assert.equal(wOngoing.isRegistrationOpen, false);
+  assert.equal(wOngoing.reminderStage, 'registration_closed');
+  assert.ok(wOngoing.closedReason.includes('25/01/2027'));
+
+  // Đợt thi đã kết thúc (06/02/2027 > Den_ngay 05/02/2027) -> past_exam
+  const wPast = evaluateMakeupDeadlineWindow(opp, new Date('2027-02-06T02:00:00Z'));
+  assert.equal(wPast.isRegistrationOpen, false);
   assert.equal(wPast.reminderStage, 'past_exam');
 });
 
-test('deferredExamService: nhắc lại đúng mốc 3 tuần & 2 tuần (Push + Email) và TỰ DỪNG khi SV đã nộp đơn thi ghép', async () => {
+test('deferredExamService: nhắc lại đúng mốc trước hạn chót (Push + Email), KHÔNG nhắc sau khi quá hạn và TỰ DỪNG khi SV đã nộp đơn', async () => {
   const outboxStore = new Map();
   const sentEmails = [];
   let submittedMakeupRequests = [];
@@ -230,39 +258,54 @@ test('deferredExamService: nhắc lại đúng mốc 3 tuần & 2 tuần (Push +
     }
   };
 
-  // 1. Đầu kỳ (còn 35 ngày): chỉ gửi Push early_notice, chưa gửi email
+  // 1. Đầu kỳ (còn 21 ngày tới hạn 11/01): chỉ gửi Push early_notice, chưa gửi email
   const rEarly = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2026-12-21T02:00:00Z') });
   assert.equal(rEarly.pushesQueued, 1);
   assert.equal(rEarly.emailsSent, 0);
 
-  // 2. Bước vào mốc 3 tuần trước kỳ thi (còn 19 ngày): gửi Push + Email nhắc sớm
-  const r3w = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-06T02:00:00Z') });
-  assert.equal(r3w.pushesQueued, 1);
-  assert.equal(r3w.emailsSent, 1);
+  // 2. Mốc deadline_soon (06/01 — còn 5 ngày tới hạn 11/01): gửi Push + Email nhắc gấp
+  const rSoon = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-06T02:00:00Z') });
+  assert.equal(rSoon.pushesQueued, 1);
+  assert.equal(rSoon.emailsSent, 1);
   assert.equal(sentEmails.length, 1);
   assert.ok(sentEmails[0].to.includes('dtc009@tuaf.edu.vn'));
-  assert.ok(sentEmails[0].html.includes('2 đến 3 tuần'));
+  assert.ok(sentEmails[0].html.includes('14 ngày'));
 
-  // 3. Chạy lại cùng mốc 3 tuần hôm sau (còn 18 ngày): không gửi lặp
-  const r3wDup = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-07T02:00:00Z') });
-  assert.equal(r3wDup.pushesQueued, 0);
-  assert.equal(r3wDup.emailsSent, 0);
+  // 3. Chạy lại cùng mốc deadline_soon hôm sau (07/01 — còn 4 ngày tới hạn): không gửi lặp
+  const rSoonDup = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-07T02:00:00Z') });
+  assert.equal(rSoonDup.pushesQueued, 0);
+  assert.equal(rSoonDup.emailsSent, 0);
 
-  // 4. Bước vào mốc 2 tuần (còn 13 ngày) nhưng SV ĐÃ NỘP ĐƠN thi ghép -> tự dừng nhắc hoàn toàn!
+  // 4. Quá hạn 1 ngày (12/01 — còn 13 ngày tới kỳ thi 25/01): TUYỆT ĐỐI KHÔNG nhắc nữa (opportunitiesFound = 0)
+  const rAfterDeadline = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-12T02:00:00Z') });
+  assert.equal(rAfterDeadline.opportunitiesFound, 0);
+  assert.equal(rAfterDeadline.pushesQueued, 0);
+  assert.equal(rAfterDeadline.emailsSent, 0);
+
+  // 5. Trong mốc final_call (10/01 — còn 1 ngày tới hạn) nhưng SV ĐÃ NỘP ĐƠN thi ghép -> tự dừng nhắc hoàn toàn!
   submittedMakeupRequests = [
     { serviceCode: 'DANG_KY_THI_GHEP', status: 'submitted', formData: { selectedExams: [{ courseCode: 'TY703039', courseName: 'Vi sinh vật thú y' }] } }
   ];
   assert.ok(extractSubmittedMakeupCourseCodes(submittedMakeupRequests).has('TY703039'));
 
-  const r2wAfterSubmit = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-12T02:00:00Z') });
-  assert.equal(r2wAfterSubmit.suppressedSubmitted, 1);
-  assert.equal(r2wAfterSubmit.opportunitiesFound, 0);
-  assert.equal(r2wAfterSubmit.pushesQueued, 0);
-  assert.equal(r2wAfterSubmit.emailsSent, 0);
+  const rFinalAfterSubmit = await scanAndNotifyDeferredExams({ deps: mockDeps, now: new Date('2027-01-10T02:00:00Z') });
+  assert.equal(rFinalAfterSubmit.suppressedSubmitted, 1);
+  assert.equal(rFinalAfterSubmit.opportunitiesFound, 0);
+  assert.equal(rFinalAfterSubmit.pushesQueued, 0);
+  assert.equal(rFinalAfterSubmit.emailsSent, 0);
 
   const emailCheck = buildDeferredExamEmail({
     student: { fullName: 'Nguyễn Thị B', username: 'DTC009' },
-    opp: { courseCode: 'TY703039', courseName: 'Vi sinh vật thú y', reminderStage: 'window_2w', estimatedExamDate: '2027-01-25', recommendedDeadlineDate: '2027-01-11' }
+    opp: {
+      courseCode: 'TY703039',
+      courseName: 'Vi sinh vật thú y',
+      reminderStage: 'deadline_soon',
+      examPeriodStartDate: '2027-01-25',
+      estimatedExamDate: '2027-01-25',
+      registrationDeadlineDate: '2027-01-11',
+      recommendedDeadlineDate: '2027-01-11',
+      daysUntilDeadline: 5
+    }
   });
   assert.ok(emailCheck.subject.includes('Vi sinh vật thú y'));
   assert.ok(emailCheck.html.includes('11/01/2027'));
@@ -287,12 +330,12 @@ test('deferredExamService: cô lập tuyệt đối theo ID_he — SV ĐHCQ (he=
     { studentCode: 'DTN245785017', idMon: 102, courseCode: 'KM703045', courseName: 'Đánh giá tác động môi trường', deferredDotThiId: 228 }
   ];
   const upcomingBatchCourses = [
-    // Đúng hệ ĐHCQ (he=4)
-    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', ngayThi: '2027-01-04', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
-    // Sai hệ: ĐTTX (he=6), Thạc sĩ (he=3), hệ chung (he=0)
-    { idDotThi: 245, heId: 6, moTa: '11.ĐTTX HN', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-09', denNgay: '2027-01-10', ngayThi: '2027-01-09', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
-    { idDotThi: 252, heId: 3, moTa: 'Thạc sĩ Đợt 1', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-15', denNgay: '2027-01-16', ngayThi: '2027-01-15', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
-    { idDotThi: 240, heId: 0, moTa: 'Đợt thi chung he=0', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-12', denNgay: '2027-01-14', ngayThi: '2027-01-12', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' }
+    // Đúng hệ ĐHCQ (he=4) — còn hạn nộp (bắt đầu 20/01/2027 -> hạn 06/01/2027)
+    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 3', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-20', denNgay: '2027-01-25', ngayThi: '2027-01-22', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
+    // Sai hệ: ĐTTX (he=6), Thạc sĩ (he=3), hệ chung (he=0) — cũng còn hạn nhưng khác hệ
+    { idDotThi: 245, heId: 6, moTa: '13.ĐTTX HCM', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-16', denNgay: '2027-01-17', ngayThi: '2027-01-16', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
+    { idDotThi: 252, heId: 3, moTa: 'Thạc sĩ Đợt 1', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-18', denNgay: '2027-01-20', ngayThi: '2027-01-18', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' },
+    { idDotThi: 240, heId: 0, moTa: 'Đợt thi chung he=0', hocKy: 1, namHoc: '2026-2027', tuNgay: '2027-01-18', denNgay: '2027-01-20', ngayThi: '2027-01-18', idMon: 101, courseCode: 'CB702005', courseName: 'Tư tưởng Hồ Chí Minh' }
   ];
   const activeTermCourses = [
     // Đúng hệ ĐHCQ (he=4)
@@ -339,7 +382,7 @@ test('deferredExamService: cô lập tuyệt đối theo ID_he — SV ĐHCQ (he=
   );
 });
 
-test('deferredExamService: loại bỏ chính đợt vừa hoãn (deferredDotThiId), loại mốc past_exam, và xử lý đợt đang diễn ra', () => {
+test('deferredExamService: kỳ thi đã bắt đầu dù môn còn 9 ngày nữa thi vẫn bị ĐÓNG (không báo ở opportunities, hiển thị khóa theo Phương án A ở includeClosed)', () => {
   const now = new Date('2026-12-30T02:00:00Z');
   const deferredRows = [
     // SV hoãn thi trực tiếp ở đợt 244
@@ -348,38 +391,52 @@ test('deferredExamService: loại bỏ chính đợt vừa hoãn (deferredDotThi
     { studentCode: 'DTN255785015', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3', deferredDotThiId: 228 }
   ];
   const upcomingBatchCourses = [
-    // Đợt 244 đang diễn ra (2026-12-21 -> 2027-01-17), chưa có ngày thi cụ thể cho môn -> lấy denNgay (2027-01-17)
-    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', ngayThi: null, idMon: 201, courseCode: 'NN703011', courseName: 'Tiếng Anh 1' },
-    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', ngayThi: null, idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3' },
-    // Ca thi đã qua ngày (2026-12-25 < 2026-12-30) -> phải bị loại (past_exam)
-    { idDotThi: 243, heId: 4, moTa: 'Đợt thi cũ', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-20', denNgay: '2026-12-31', ngayThi: '2026-12-25', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3' }
+    // Đợt 244 ĐÃ BẮT ĐẦU từ 21/12/2026 (21/12 -> 17/01/2027), môn NN702013 có 2 ca thi còn 9 ngày nữa (08/01/2027) và 16 ngày nữa (15/01/2027)
+    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', idThi: 901, ngayThi: '2027-01-08', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3' },
+    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', idThi: 902, ngayThi: '2027-01-15', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3' },
+    { idDotThi: 244, heId: 4, moTa: 'ĐHCQ-Thi HK1 Đợt 2', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-21', denNgay: '2027-01-17', idThi: 903, ngayThi: '2027-01-08', idMon: 201, courseCode: 'NN703011', courseName: 'Tiếng Anh 1' },
+    // Đợt đã kết thúc hẳn (2026-12-25 < 2026-12-30) -> past_exam, bị loại ở mọi chế độ
+    { idDotThi: 243, heId: 4, moTa: 'Đợt thi cũ', hocKy: 1, namHoc: '2026-2027', tuNgay: '2026-12-10', denNgay: '2026-12-25', idThi: 800, ngayThi: '2026-12-25', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3' }
   ];
   const activeTermCourses = [
-    // HK2 dự phòng cho NN703011 (vì đợt 244 bị loại do trùng deferredDotThiId)
-    { kyDangKy: 155, heId: 4, hocKy: 2, namHoc: '2026-2027', tuNgay: '2027-01-18', denNgay: '2027-06-30', classEndDate: '2027-06-10', idMon: 201, courseCode: 'NN703011', courseName: 'Tiếng Anh 1', openClassCount: 3 }
+    // HK2 dự phòng cho cả 2 môn
+    { kyDangKy: 155, heId: 4, hocKy: 2, namHoc: '2026-2027', tuNgay: '2027-01-18', denNgay: '2027-06-30', classEndDate: '2027-06-10', idMon: 201, courseCode: 'NN703011', courseName: 'Tiếng Anh 1', openClassCount: 3 },
+    { kyDangKy: 155, heId: 4, hocKy: 2, namHoc: '2026-2027', tuNgay: '2027-01-18', denNgay: '2027-06-30', classEndDate: '2027-06-10', idMon: 202, courseCode: 'NN702013', courseName: 'Tiếng Anh 3', openClassCount: 2 }
   ];
 
-  const opps = matchDeferredExamsWithUpcomingBatches({
+  // 1. Mặc định (includeClosed = false — dùng cho Banner & Cron Push/Email):
+  // Đợt 244 đã bắt đầu từ 21/12/2026 (hạn 07/12/2026) -> BỊ LOẠI hoàn toàn dù môn còn 9 ngày nữa thi!
+  // Cả 2 môn chỉ nhận cơ hội mở ở HK2 (ky=155).
+  const openOpps = matchDeferredExamsWithUpcomingBatches({
     deferredRows,
     upcomingBatchCourses,
     activeTermCourses,
     studentHeId: 4,
     now
   });
+  assert.equal(openOpps.length, 2);
+  assert.ok(openOpps.every((o) => o.isRegistrationOpen === true && o.kyDangKy === 155));
 
-  // NN703011 không bị gợi ý lại đợt 244 mà chuyển sang HK2 active_term (ky=155)
-  const nn1 = opps.filter((o) => o.courseCode === 'NN703011');
-  assert.equal(nn1.length, 1);
-  assert.equal(nn1[0].matchSource, 'active_term');
-  assert.equal(nn1[0].idDotThi, null);
-  assert.equal(nn1[0].kyDangKy, 155);
-
-  // NN702013 loại đợt 243 (past_exam) và giữ đợt 244 (đang diễn ra, estimatedExamDate = 2027-01-17)
-  const nn3 = opps.filter((o) => o.courseCode === 'NN702013');
-  assert.equal(nn3.length, 1);
-  assert.equal(nn3[0].idDotThi, 244);
-  assert.equal(nn3[0].estimatedExamDate, '2027-01-17');
-  assert.equal(nn3[0].reminderStage, 'window_3w');
+  // 2. Chế độ Phương án A (includeClosed = true — dùng cho Modal Chọn Đợt):
+  // NN702013 vẫn hiển thị đúng 1 dòng khóa (dedupe 2 ca thi 901/902) của Đợt 244 với isRegistrationOpen = false + HK2 mở
+  const modalOpps = matchDeferredExamsWithUpcomingBatches({
+    deferredRows,
+    upcomingBatchCourses,
+    activeTermCourses,
+    studentHeId: 4,
+    includeClosed: true,
+    now
+  });
+  const nn3 = modalOpps.filter((o) => o.courseCode === 'NN702013');
+  assert.equal(nn3.length, 2);
+  const closedDot244 = nn3.find((o) => o.idDotThi === 244);
+  const openHk2 = nn3.find((o) => o.kyDangKy === 155);
+  assert.ok(closedDot244);
+  assert.equal(closedDot244.isRegistrationOpen, false);
+  assert.equal(closedDot244.reminderStage, 'registration_closed');
+  assert.equal(closedDot244.examPeriodStartDate, '2026-12-21');
+  assert.equal(closedDot244.registrationDeadlineDate, '2026-12-07');
+  assert.ok(openHk2 && openHk2.isRegistrationOpen === true);
 });
 
 test('deferredExamService: scanAndNotifyDeferredExams không gửi Push/Email nhầm đợt ĐTTX (he=6) cho SV ĐHCQ (he=4)', async () => {
@@ -516,4 +573,131 @@ test('deferredExamService: tự động tách HK2 kế tiếp thành 2 đợt th
   );
   assert.equal(plannedAfterOfficialDot1.length, 1);
   assert.equal(plannedAfterOfficialDot1[0].idDotThi, 'plan_155_w2');
+});
+
+test('deferredExamService: evaluateDeferDeadlineWindow tính hạn Xin hoãn thi đến HẾT NGÀY DIỄN RA THI (giờ VN)', () => {
+  // Ngày thi 30/12/2026 -> 23:50 giờ VN ngày 30/12 (16:50 UTC) vẫn HỢP LỆ (last_day)
+  const onExamDayLate = evaluateDeferDeadlineWindow(
+    { examDate: '2026-12-30' },
+    new Date('2026-12-30T16:50:00Z')
+  );
+  assert.equal(onExamDayLate.isDeferOpen, true);
+  assert.equal(onExamDayLate.deferStatus, 'last_day');
+  assert.equal(onExamDayLate.daysUntilExam, 0);
+
+  // Sang 00:05 giờ VN ngày 31/12/2026 (17:05 UTC ngày 30/12) -> HẾT HẠN
+  const afterExamDay = evaluateDeferDeadlineWindow(
+    { examDate: '30/12/2026' },
+    new Date('2026-12-30T17:05:00Z')
+  );
+  assert.equal(afterExamDay.isDeferOpen, false);
+  assert.equal(afterExamDay.deferStatus, 'closed');
+  assert.equal(afterExamDay.daysUntilExam, -1);
+  assert.ok(afterExamDay.deferClosedReason.includes('30/12/2026'));
+
+  // Môn thi tương lai 05/01/2027 (hôm nay 30/12/2026) -> CÒN HẠN (6 ngày)
+  const futureExam = evaluateDeferDeadlineWindow(
+    { examDate: '2027-01-05' },
+    new Date('2026-12-30T02:00:00Z')
+  );
+  assert.equal(futureExam.isDeferOpen, true);
+  assert.equal(futureExam.deferStatus, 'open');
+  assert.equal(futureExam.daysUntilExam, 6);
+});
+
+test('deferredExamService: validateExamOneStopSubmission chặn cứng cả DANG_KY_THI_GHEP quá hạn 14 ngày (mọi hệ) lẫn DON_HOAN_THI quá ngày thi', async () => {
+  const now = new Date('2026-12-30T02:00:00Z'); // 09:00 VN 30/12/2026
+  const deps = {
+    fetchBatchMapByIds: async () => ({
+      244: { startDate: '2026-12-21', endDate: '2027-01-17', examBatchName: 'ĐHCQ-Thi HK1 Đợt 2' },
+      245: { startDate: '2027-01-09', endDate: '2027-01-10', examBatchName: '11.ĐTTX HN' },
+      247: { startDate: '2027-01-16', endDate: '2027-01-17', examBatchName: '13.ĐTTX HCM' },
+      252: { startDate: '2026-08-17', endDate: '2027-01-30', examBatchName: 'SĐH-Thi HK1 K34' }
+    }),
+    fetchPlannedBatchMapByIds: async () => ({
+      plan_155_w1: { startDate: '2027-04-05', endDate: '2027-04-18', examBatchName: 'Dự kiến HK2 Đợt 1' }
+    }),
+    fetchExamDateMapByThiIds: async () => ({
+      501: '2026-12-29', // Đã qua hôm qua
+      502: '2026-12-30', // Đúng hôm nay -> hợp lệ đến hết ngày
+      503: '2027-01-04'  // Tương lai -> hợp lệ
+    })
+  };
+
+  // 1. Thi ghép ĐHCQ đợt 244 (bắt đầu 21/12) dù client gửi examDate 08/01/2027 (còn 9 ngày) -> PHẢI BỊ CHẶN!
+  const rejOngoing = await validateExamOneStopSubmission({
+    serviceCode: 'DANG_KY_THI_GHEP',
+    selectedExams: [{ idDotThi: 244, courseCode: 'NN702013', courseName: 'Tiếng Anh 3', examDate: '2027-01-08' }],
+    deps,
+    now
+  });
+  assert.equal(rejOngoing.valid, false);
+  assert.equal(rejOngoing.code, 'MAKEUP_DEADLINE_PASSED');
+  assert.ok(rejOngoing.message.includes('07/12/2026'));
+
+  // 2. Thi ghép ĐTTX đợt 245 (bắt đầu 09/01/2027 — còn 10 ngày < 14 ngày) -> PHẢI BỊ CHẶN!
+  const rejLess14 = await validateExamOneStopSubmission({
+    serviceCode: 'DANG_KY_THI_GHEP',
+    selectedExams: [{ idDotThi: 245, courseCode: 'CB702005', courseName: 'Tư tưởng HCM' }],
+    deps,
+    now
+  });
+  assert.equal(rejLess14.valid, false);
+  assert.equal(rejLess14.code, 'MAKEUP_DEADLINE_PASSED');
+  assert.ok(rejLess14.message.includes('26/12/2026'));
+
+  // 3. Thi ghép SĐH đợt 252 (bắt đầu 17/08/2026 — áp dụng thống nhất mọi hệ) -> PHẢI BỊ CHẶN!
+  const rejSdh = await validateExamOneStopSubmission({
+    serviceCode: 'DANG_KY_THI_GHEP',
+    selectedExams: [{ idDotThi: 252, courseCode: 'SDH01', courseName: 'Triết học SĐH', examDate: '2027-01-25' }],
+    deps,
+    now
+  });
+  assert.equal(rejSdh.valid, false);
+  assert.equal(rejSdh.code, 'MAKEUP_DEADLINE_PASSED');
+
+  // 4. Thi ghép ĐTTX đợt 247 (bắt đầu 16/01/2027 -> hạn 02/01/2027, còn 3 ngày) & HK2 plan_155_w1 -> HỢP LỆ!
+  const okMakeup = await validateExamOneStopSubmission({
+    serviceCode: 'DANG_KY_THI_GHEP',
+    selectedExams: [
+      { idDotThi: 247, courseCode: 'CB702005', courseName: 'Tư tưởng HCM' },
+      { idDotThi: 'plan_155_w1', courseCode: 'KM703045', courseName: 'ĐGTĐMT' }
+    ],
+    deps,
+    now
+  });
+  assert.equal(okMakeup.valid, true);
+
+  // 5. Xin hoãn thi môn thi hôm qua (idThi=501, 29/12/2026) -> PHẢI BỊ CHẶN!
+  const rejDeferPast = await validateExamOneStopSubmission({
+    serviceCode: 'DON_HOAN_THI',
+    selectedExams: [{ idThi: 501, courseCode: 'NN703011', courseName: 'Tiếng Anh 1', examDate: '2027-01-10' }],
+    deps,
+    now
+  });
+  assert.equal(rejDeferPast.valid, false);
+  assert.equal(rejDeferPast.code, 'DEFER_DEADLINE_PASSED');
+  assert.ok(rejDeferPast.message.includes('29/12/2026'));
+
+  // 6. Xin hoãn thi nhập tay ngày đã qua (28/12/2026) -> PHẢI BỊ CHẶN!
+  const rejDeferManual = await validateExamOneStopSubmission({
+    serviceCode: 'DON_HOAN_THI',
+    selectedExams: [{ idThi: null, courseCode: 'CS101', courseName: 'Tin học', examDate: '28/12/2026' }],
+    deps,
+    now
+  });
+  assert.equal(rejDeferManual.valid, false);
+  assert.equal(rejDeferManual.code, 'DEFER_DEADLINE_PASSED');
+
+  // 7. Xin hoãn thi môn thi đúng hôm nay (502: 30/12/2026) & tương lai (503: 04/01/2027) -> HỢP LỆ!
+  const okDefer = await validateExamOneStopSubmission({
+    serviceCode: 'DON_HOAN_THI',
+    selectedExams: [
+      { idThi: 502, courseCode: 'NN703011', courseName: 'Tiếng Anh 1' },
+      { idThi: 503, courseCode: 'KN703051', courseName: 'Marketing' }
+    ],
+    deps,
+    now
+  });
+  assert.equal(okDefer.valid, true);
 });

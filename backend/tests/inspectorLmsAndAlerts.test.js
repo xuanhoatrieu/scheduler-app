@@ -4,6 +4,8 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  LMS_MAX_RATIO,
+  LMS_MAX_RATIO_LABEL,
   LMS_MAX_PERCENT,
   computeStudyWeek,
   toStandardHours,
@@ -22,15 +24,23 @@ const {
 const { calculateSummary, groupByLecturer } = require('../utils/attendanceStats');
 
 // ═══════════════════════════════════════════════════════════════════════════
-// 1. KIỂM THỬ BỘ TÍNH GIỜ CHUẨN & TỶ LỆ % LMS (30% GIỜ CHUẨN, THỰC HÀNH x2)
+// 1. KIỂM THỬ BỘ TÍNH GIỜ CHUẨN & TỶ LỆ LMS (1/3 GIỜ CHUẨN — CHẴN TIẾT, TH x2)
 // ═══════════════════════════════════════════════════════════════════════════
 
-test('lmsCalculator: quy đổi 30 LT + 30 TH = 45 giờ chuẩn và 30% = 13.5 giờ chuẩn', () => {
-  assert.equal(LMS_MAX_PERCENT, 30);
+test('lmsCalculator: quy đổi 30 LT + 30 TH = 45 giờ chuẩn và 1/3 = 15 giờ chuẩn (chẵn 1 TC LMS)', () => {
+  assert.equal(LMS_MAX_RATIO, 1 / 3);
+  assert.equal(LMS_MAX_RATIO_LABEL, '1/3');
+  assert.equal(LMS_MAX_PERCENT, 33.3);
   assert.equal(toStandardHours(30, 30), 45);
   assert.equal(computeCourseTotalStandardHours({ theoryPeriods: 30, practicePeriods: 30, credits: 3 }), 45);
   // Fallback theo tín chỉ nếu chưa nhập LT/TH
   assert.equal(computeCourseTotalStandardHours({ theoryPeriods: 0, practicePeriods: 0, credits: 3 }), 45);
+
+  // Kiểm tra chẵn tiết cho các mức tín chỉ phổ biến (1, 2, 3, 4 TC)
+  assert.equal(summarizeClassLms({ courseInfo: { credits: 1 } }).maxAllowedHours, 5);
+  assert.equal(summarizeClassLms({ courseInfo: { credits: 2 } }).maxAllowedHours, 10);
+  assert.equal(summarizeClassLms({ courseInfo: { credits: 3 } }).maxAllowedHours, 15);
+  assert.equal(summarizeClassLms({ courseInfo: { credits: 4 } }).maxAllowedHours, 20);
 });
 
 test('lmsCalculator: computeStudyWeek tính chính xác tuần học (Tuan_thu) theo ngày', () => {
@@ -42,14 +52,14 @@ test('lmsCalculator: computeStudyWeek tính chính xác tuần học (Tuan_thu) 
   assert.equal(computeStudyWeek('2026-08-16', '2026-08-17', 1, 6), null);
 });
 
-test('lmsCalculator: summarizeClassLms nhận diện đúng buổi LMS, tính đúng % và biên vượt 30%', () => {
-  // Môn 30 LT + 30 TH = 45 giờ chuẩn -> tối đa 30% = 13.5 giờ chuẩn
+test('lmsCalculator: summarizeClassLms nhận diện đúng buổi LMS, tính đúng tỷ lệ 1/3 (15/45 tiết = hợp lệ, >15 tiết = vượt)', () => {
+  // Môn 3 TC: 30 LT + 30 TH = 45 giờ chuẩn -> tối đa 1/3 = 15 giờ chuẩn (chẵn 1 TC LMS = 15 tiết LT)
   const khauBaiRows = [
     // 10 tiết LT = 10h chuẩn
     { ID_su_kien: 1001, Tuan_thu: 2, ID_hinh_thuc_giang: 2, So_tiet_lt: 5, So_tiet_th: 0, So_tiet: 5, TenBai: 'Bài 1 LMS' },
     { ID_su_kien: 1001, Tuan_thu: 3, ID_hinh_thuc_giang: 2, So_tiet_lt: 5, So_tiet_th: 0, So_tiet: 5, TenBai: 'Bài 2 LMS' },
-    // 7 tiết TH = 3.5h chuẩn -> tổng = 13.5h = đúng 30.0% (CHƯA vượt)
-    { ID_su_kien: 1002, Tuan_thu: 4, ID_hinh_thuc_giang: 2, So_tiet_lt: 0, So_tiet_th: 7, So_tiet: 7, isThuc_hanh: true },
+    // 10 tiết TH = 5h chuẩn -> tổng = 15h = đúng 1/3 (33.3% — CHƯA vượt!)
+    { ID_su_kien: 1002, Tuan_thu: 4, ID_hinh_thuc_giang: 2, So_tiet_lt: 0, So_tiet_th: 10, So_tiet: 10, isThuc_hanh: true },
     // Bản ghi Trực tiếp (ID_hinh_thuc_giang = 1) -> KHÔNG cộng vào LMS
     { ID_su_kien: 1001, Tuan_thu: 5, ID_hinh_thuc_giang: 1, So_tiet_lt: 5, So_tiet_th: 0, So_tiet: 5 }
   ];
@@ -64,12 +74,14 @@ test('lmsCalculator: summarizeClassLms nhận diện đúng buổi LMS, tính đ
   assert.equal(atLimit.isCurrentSessionLms, true);
   assert.equal(atLimit.currentSessionTopic, 'Bài 2 LMS');
   assert.equal(atLimit.totalStandardHours, 45);
-  assert.equal(atLimit.maxAllowedHours, 13.5);
-  assert.equal(atLimit.registeredStandardHours, 13.5);
-  assert.equal(atLimit.registeredPercent, 30);
+  assert.equal(atLimit.maxAllowedHours, 15);
+  assert.equal(atLimit.maxAllowedPercent, 33.3);
+  assert.equal(atLimit.maxAllowedRatioLabel, '1/3');
+  assert.equal(atLimit.registeredStandardHours, 15);
+  assert.equal(atLimit.registeredPercent, 33.3);
   assert.equal(atLimit.isOverLimit, false);
 
-  // Thêm 2 tiết TH (= 1 giờ chuẩn) -> 14.5 / 45 = 32.2% -> VƯỢT 30%
+  // Thêm 2 tiết TH (= 1 giờ chuẩn) -> 16 / 45 = 35.6% -> VƯỢT 1/3
   const overLimit = summarizeClassLms({
     courseInfo: { theoryPeriods: 30, practicePeriods: 30, credits: 3 },
     khauBaiRows: [
@@ -81,8 +93,8 @@ test('lmsCalculator: summarizeClassLms nhận diện đúng buổi LMS, tính đ
   });
 
   assert.equal(overLimit.isCurrentSessionLms, false);
-  assert.equal(overLimit.registeredStandardHours, 14.5);
-  assert.equal(overLimit.registeredPercent, 32.2);
+  assert.equal(overLimit.registeredStandardHours, 16);
+  assert.equal(overLimit.registeredPercent, 35.6);
   assert.equal(overLimit.isOverLimit, true);
 });
 

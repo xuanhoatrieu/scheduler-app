@@ -809,7 +809,7 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
                                   ]}
                                 >
                                   • {item.lmsInfo.registeredStandardHours}/{item.lmsInfo.totalStandardHours}h chuẩn ({item.lmsInfo.registeredPercent}%)
-                                  {item.lmsInfo.isOverLimit ? ' ⚠ Vượt 30%' : ''}
+                                  {item.lmsInfo.isOverLimit ? ` ⚠ Vượt ${item.lmsInfo.maxAllowedRatioLabel || '1/3'}` : ''}
                                 </Text>
                               </View>
                             </View>
@@ -1004,8 +1004,8 @@ export default function AttendanceScreen({ user, onSwitchRole }) {
                         selectedClass?.lmsInfo?.isOverLimit && { color: '#991b1b' },
                       ]}
                     >
-                      Đã ĐK: <Text style={{ fontWeight: '800' }}>{selectedClass.lmsInfo.registeredStandardHours}</Text> / {selectedClass.lmsInfo.totalStandardHours} giờ chuẩn ({selectedClass.lmsInfo.registeredPercent}% • Tối đa 30% = {selectedClass.lmsInfo.maxAllowedHours}h)
-                      {selectedClass.lmsInfo.isOverLimit ? ' — VƯỢT ĐỊNH MỨC 30%!' : ''}
+                      Đã ĐK: <Text style={{ fontWeight: '800' }}>{selectedClass.lmsInfo.registeredStandardHours}</Text> / {selectedClass.lmsInfo.totalStandardHours} giờ chuẩn ({selectedClass.lmsInfo.registeredPercent}% • Tối đa {selectedClass.lmsInfo.maxAllowedRatioLabel || '1/3'} = {selectedClass.lmsInfo.maxAllowedHours}h)
+                      {selectedClass.lmsInfo.isOverLimit ? ` — VƯỢT ĐỊNH MỨC ${selectedClass.lmsInfo.maxAllowedRatioLabel || '1/3'}!` : ''}
                     </Text>
                     {selectedClass?.lmsInfo?.currentSessionTopic ? (
                       <Text style={styles.modalLmsSub}>

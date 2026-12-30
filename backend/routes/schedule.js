@@ -1658,24 +1658,38 @@ router.get('/graduation-warning/me', authMiddleware, async (req, res) => {
 
 /**
  * @route   GET /api/retake-classes/opportunities
- * @desc    Danh sách các môn SV đang bị điểm F (chưa học lại đạt) chuẩn bị có lớp mở trong đợt ĐKHP sắp tới
+ * @desc    Danh sách gợi ý học lại (F, CĐR < C) và học cải thiện (D, D+, C) có lớp sắp mở kỳ tới
  * @access  Private (JWT, role=student)
  */
 router.get('/retake-classes/opportunities', authMiddleware, async (req, res) => {
   try {
     if (req.user.role !== 'student') {
-      return res.json({ success: true, total: 0, data: [] });
+      return res.json({
+        success: true,
+        total: 0,
+        summary: {
+          requiredCount: 0,
+          failedCount: 0,
+          standardCount: 0,
+          improveDCount: 0,
+          improveCCount: 0,
+          improveCount: 0,
+          cpa: null
+        },
+        data: []
+      });
     }
     const { getStudentRetakeClassOpportunities } = require('../services/retakeClassAlertService');
-    const opportunities = await getStudentRetakeClassOpportunities(req.user);
+    const result = await getStudentRetakeClassOpportunities(req.user, { withSummary: true });
     return res.json({
       success: true,
-      total: opportunities.length,
-      data: opportunities
+      total: result.data.length,
+      summary: result.summary,
+      data: result.data
     });
   } catch (error) {
     console.error('❌ [API /retake-classes/opportunities] Lỗi:', error.message);
-    return res.status(500).json({ success: false, message: 'Không thể kiểm tra danh sách lớp mở môn điểm F!' });
+    return res.status(500).json({ success: false, message: 'Không thể kiểm tra danh sách lớp mở gợi ý học lại/cải thiện!' });
   }
 });
 

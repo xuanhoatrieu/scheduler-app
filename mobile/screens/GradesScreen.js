@@ -10,9 +10,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { getGradesAll, getMyPendingSurveys } from '../services/api';
+import { getGradesAll, getMyPendingSurveys, getMyRetakeClassOpportunities } from '../services/api';
 import { Colors, getGradeColor } from '../theme/colors';
 import CurriculumView from '../components/CurriculumView';
+import RetakeSuggestionModal from '../components/RetakeSuggestionModal';
 import SurveyScreen from './SurveyScreen';
 
 function isCourseGradeCOrHigher(c) {
@@ -243,6 +244,11 @@ export default function GradesScreen({ user, route }) {
   const [selectedYearFilter, setSelectedYearFilter] = useState('ALL');
   const [selectedSemFilter, setSelectedSemFilter] = useState('ALL');
   const [pendingSurveys, setPendingSurveys] = useState(null);
+  const [retakeOpps, setRetakeOpps] = useState([]);
+  const [retakeSummary, setRetakeSummary] = useState(null);
+  const [retakeModalVisible, setRetakeModalVisible] = useState(false);
+  const [retakeModalFilter, setRetakeModalFilter] = useState('ALL');
+  const [retakeFocusCode, setRetakeFocusCode] = useState(null);
 
   useEffect(() => {
     if (route?.params?.initialTab) {
@@ -255,9 +261,18 @@ export default function GradesScreen({ user, route }) {
     if (res.success) setPendingSurveys(res.data);
   }, []);
 
+  const loadRetakeSuggestions = useCallback(async () => {
+    const res = await getMyRetakeClassOpportunities();
+    if (res.success) {
+      setRetakeOpps(res.data || []);
+      setRetakeSummary(res.summary || null);
+    }
+  }, []);
+
   useEffect(() => {
     loadPendingSurveys();
-  }, [loadPendingSurveys]);
+    loadRetakeSuggestions();
+  }, [loadPendingSurveys, loadRetakeSuggestions]);
 
   const loadData = async (force = false) => {
     const res = await getGradesAll(force);
@@ -277,9 +292,27 @@ export default function GradesScreen({ user, route }) {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([loadData(true), loadPendingSurveys()]);
+    await Promise.all([loadData(true), loadPendingSurveys(), loadRetakeSuggestions()]);
     setRefreshing(false);
-  }, [loadPendingSurveys]);
+  }, [loadPendingSurveys, loadRetakeSuggestions]);
+
+  const retakeByCode = React.useMemo(() => {
+    const m = new Map();
+    for (const opp of retakeOpps || []) {
+      const code = String(opp.courseCode || '').trim().toUpperCase();
+      if (!code) continue;
+      if (!m.has(code) || (opp.priority || 9) < (m.get(code).priority || 9)) {
+        m.set(code, opp);
+      }
+    }
+    return m;
+  }, [retakeOpps]);
+
+  const openRetakeModal = (filter = 'ALL', focusCode = null) => {
+    setRetakeModalFilter(filter);
+    setRetakeFocusCode(focusCode);
+    setRetakeModalVisible(true);
+  };
 
   const toggleSemester = (idx) => {
     setExpandedSemesters(prev => ({ ...prev, [idx]: !prev[idx] }));
@@ -752,6 +785,55 @@ export default function GradesScreen({ user, route }) {
           )}
         />
 
+        {/* Gợi ý Học lại (F / CĐR < C) & Học cải thiện (D / D+ / C) có lớp sắp mở kỳ tới */}
+        {retakeOpps.length > 0 && (() => {
+          const reqCount = retakeSummary?.requiredCount ?? retakeOpps.filter((o) => o.category === 'required').length;
+          const impDCount = retakeSummary?.improveDCount ?? retakeOpps.filter((o) => o.suggestionType === 'improve_d').length;
+          const impCCount = retakeSummary?.improveCCount ?? retakeOpps.filter((o) => o.suggestionType === 'improve_c').length;
+          const hasRequired = reqCount > 0;
+          const sampleTerm = retakeOpps[0]?.schoolYear
+            ? `HK${retakeOpps[0].semester || ''} ${retakeOpps[0].schoolYear}`
+            : 'kỳ sắp tới';
+          return (
+            <TouchableOpacity
+              style={{
+                marginHorizontal: 16,
+                marginBottom: 12,
+                padding: 13,
+                borderRadius: 14,
+                backgroundColor: hasRequired ? '#FEF2F2' : '#EFF6FF',
+                borderWidth: 1,
+                borderColor: hasRequired ? '#FECACA' : '#BFDBFE',
+              }}
+              activeOpacity={0.85}
+              onPress={() => openRetakeModal(hasRequired ? 'required' : 'ALL', null)}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Ionicons
+                  name={hasRequired ? 'book' : 'trending-up'}
+                  size={20}
+                  color={hasRequired ? '#DC2626' : '#1D4ED8'}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: hasRequired ? '#991B1B' : '#1E3A8A' }}>
+                    Gợi ý học lại &amp; cải thiện ({sampleTerm})
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }}>
+                    {[
+                      reqCount > 0 ? `${reqCount} môn học lại (F/CĐR)` : null,
+                      impDCount > 0 ? `${impDCount} môn D/D+` : null,
+                      impCCount > 0 ? `${impCCount} môn C cải thiện` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </Text>
+                </View>
+                <Ionicons name="chevron-forward" size={18} color={hasRequired ? '#DC2626' : '#1D4ED8'} />
+              </View>
+            </TouchableOpacity>
+          );
+        })()}
+
         {/* Filter Bar */}
         {semesterGroups.length > 0 && (
           <View style={styles.filterSection}>
@@ -952,6 +1034,60 @@ export default function GradesScreen({ user, route }) {
                             </View>
                           )}
 
+                          {/* Gợi ý lớp sắp mở kỳ tới cho môn F / D / D+ / C */}
+                          {(() => {
+                            const codeKey = String(course.courseCode || '').trim().toUpperCase();
+                            const opp = codeKey ? retakeByCode.get(codeKey) : null;
+                            const courseLetter = String(course.letterGrade || '').trim().toUpperCase();
+                            if (!opp || !['F', 'D', 'D+', 'C'].includes(courseLetter)) return null;
+                            const isReq = opp.category === 'required';
+                            const termShort = opp.semester ? `HK${opp.semester}` : 'kỳ tới';
+                            return (
+                              <TouchableOpacity
+                                style={{
+                                  marginTop: 6,
+                                  marginBottom: 4,
+                                  paddingHorizontal: 10,
+                                  paddingVertical: 6,
+                                  borderRadius: 8,
+                                  backgroundColor: isReq ? '#FEF2F2' : '#EFF6FF',
+                                  borderWidth: 1,
+                                  borderColor: isReq ? '#FECACA' : '#BFDBFE',
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 6,
+                                }}
+                                activeOpacity={0.8}
+                                onPress={() => openRetakeModal('ALL', codeKey)}
+                              >
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flex: 1 }}>
+                                  <Ionicons
+                                    name={isReq ? 'school-outline' : 'trending-up-outline'}
+                                    size={13}
+                                    color={isReq ? '#DC2626' : '#1D4ED8'}
+                                  />
+                                  <Text
+                                    style={{
+                                      fontSize: 11,
+                                      fontWeight: '700',
+                                      color: isReq ? '#991B1B' : '#1E40AF',
+                                      flex: 1,
+                                    }}
+                                    numberOfLines={1}
+                                  >
+                                    {opp.isWishRound
+                                      ? `Mở ĐK nguyện vọng (${termShort})`
+                                      : `Mở ${opp.openClassCount} lớp (${termShort}) • ${
+                                          isReq ? 'Học lại' : 'Cải thiện'
+                                        }`}
+                                  </Text>
+                                </View>
+                                <Ionicons name="chevron-forward" size={14} color={isReq ? '#DC2626' : '#1D4ED8'} />
+                              </TouchableOpacity>
+                            );
+                          })()}
+
                           <View style={styles.gradeGrid}>
                             <View style={styles.gradeCol}>
                               <Text style={styles.gradeColVal}>{course.processGrade ?? '-'}</Text>
@@ -993,6 +1129,14 @@ export default function GradesScreen({ user, route }) {
         })()}
       </ScrollView>
       )}
+
+      <RetakeSuggestionModal
+        visible={retakeModalVisible}
+        opportunities={retakeOpps}
+        initialFilter={retakeModalFilter}
+        focusCourseCode={retakeFocusCode}
+        onClose={() => setRetakeModalVisible(false)}
+      />
     </SafeAreaView>
   );
 }

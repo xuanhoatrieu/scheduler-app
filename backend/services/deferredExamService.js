@@ -16,9 +16,13 @@ const { getPool, sql } = require('./namvietConnector');
 const { sendOneStopEmail } = require('./oneStopNotificationService');
 const { escapeHtml } = require('./emailReportService');
 
-const EARLY_WINDOW_DAYS = 21; // Trước kỳ thi 3 tuần: mở nhắc nộp đơn sớm
-const RECOMMENDED_LEAD_DAYS = 14; // Trước kỳ thi 2 tuần: hạn khuyến nghị nộp đơn để PĐT lập kế hoạch & DS thi
-const FINAL_CALL_DAYS = 10; // Trước kỳ thi 10 ngày: nhắc chót khẩn cấp
+const MAKEUP_DEADLINE_LEAD_DAYS = 14; // Quy định: nộp đơn đăng ký thi ghép trước ngày bắt đầu kỳ thi 02 tuần (14 ngày)
+const MAKEUP_OPEN_REMINDER_DAYS = 14; // Mở nhắc đăng ký sớm trước hạn chót 14 ngày (28 ngày trước ngày bắt đầu kỳ thi)
+const MAKEUP_SOON_REMINDER_DAYS = 7; // Nhắc gấp trước hạn chót 7 ngày (21 ngày trước ngày bắt đầu kỳ thi)
+const MAKEUP_FINAL_CALL_DAYS = 3; // Nhắc chót khẩn cấp trong 3 ngày cuối trước hạn chót (14-17 ngày trước ngày bắt đầu kỳ thi)
+const EARLY_WINDOW_DAYS = MAKEUP_DEADLINE_LEAD_DAYS + MAKEUP_SOON_REMINDER_DAYS; // 21 ngày (tương thích ngược)
+const RECOMMENDED_LEAD_DAYS = MAKEUP_DEADLINE_LEAD_DAYS; // 14 ngày (tương thích ngược)
+const FINAL_CALL_DAYS = MAKEUP_FINAL_CALL_DAYS;
 const ACTIVE_MAKEUP_STATUSES = ['submitted', 'processing', 'ready_for_pickup', 'completed'];
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -28,9 +32,35 @@ function normalizeCourseCode(code) {
 
 function formatIsoDate(val) {
   if (!val) return '';
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    const ymd = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (ymd) return `${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+    const dmy = trimmed.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmy) {
+      return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
+    }
+  }
   const d = new Date(val);
   if (Number.isNaN(d.getTime())) return '';
   return d.toISOString().split('T')[0];
+}
+
+function parseFlexibleIsoDate(val) {
+  if (!val) return '';
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? '' : val.toISOString().split('T')[0];
+  }
+  const str = String(val).trim();
+  const ymd = str.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+  if (ymd) {
+    return `${ymd[1]}-${String(ymd[2]).padStart(2, '0')}-${String(ymd[3]).padStart(2, '0')}`;
+  }
+  const dmy = str.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+  if (dmy) {
+    return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
+  }
+  return formatIsoDate(str);
 }
 
 function formatViDate(isoStr) {
@@ -63,80 +93,169 @@ function diffDaysIso(fromIso, toIso) {
 }
 
 /**
- * Hàm thuần: Tính mốc đếm ngược & khung nhắc nộp đơn xin thi ghép sớm (trước kỳ thi 2-3 tuần)
- * để GVCN, BCN Khoa duyệt và Phòng Đào tạo kịp lập kế hoạch thi, danh sách thi gửi các bên liên quan.
+ * Hàm thuần: Tính thời hạn nộp đơn đăng ký thi ghép thống nhất cho mọi hệ đào tạo:
+ * - Quy định: Hạn chót nộp đơn = TRƯỚC 02 TUẦN (14 ngày) SO VỚI THỜI ĐIỂM BẮT ĐẦU KỲ THI (Tu_ngay của đợt thi).
+ * - TUYỆT ĐỐI không dùng ngày thi riêng của môn hay fallback sang ngày kết thúc đợt khi đợt đã bắt đầu.
+ * - Khi today > registrationDeadlineDate (còn < 14 ngày tới ngày bắt đầu kỳ thi, hoặc kỳ thi đã bắt đầu)
+ *   => isRegistrationOpen = false (registration_closed / past_exam).
  */
 function evaluateMakeupDeadlineWindow(opp = {}, now = new Date()) {
   const todayIso = getVnTodayIso(now);
-  let estimatedExamDate = opp.examDate || '';
-  if (!estimatedExamDate && opp.examStartDate) {
-    // Nếu đợt thi đã bắt đầu nhưng chưa kết thúc và chưa có ngày thi cụ thể của môn -> lấy ngày kết thúc đợt
-    if (opp.examStartDate < todayIso && opp.examEndDate && opp.examEndDate >= todayIso) {
-      estimatedExamDate = opp.examEndDate;
-    } else {
-      estimatedExamDate = opp.examStartDate;
-    }
-  }
-  if (!estimatedExamDate) {
-    estimatedExamDate =
-      opp.plannedExamDate ||
-      (opp.classEndDate ? shiftIsoDate(opp.classEndDate, 7) : '') ||
-      opp.examEndDate ||
+  const examEndIso = parseFlexibleIsoDate(opp.examEndDate || opp.endDate || opp.denNgay);
+
+  // Mốc chuẩn luôn là ngày bắt đầu kỳ thi / đợt thi (TCT_DotThi.Tu_ngay hoặc examWaveStartDate)
+  let examPeriodStartDate = parseFlexibleIsoDate(
+    opp.examPeriodStartDate || opp.examStartDate || opp.startDate || opp.tuNgay
+  );
+  if (!examPeriodStartDate) {
+    examPeriodStartDate =
+      parseFlexibleIsoDate(opp.plannedExamDate) ||
+      (opp.classEndDate ? shiftIsoDate(parseFlexibleIsoDate(opp.classEndDate), 7) : '') ||
+      parseFlexibleIsoDate(opp.examDate) ||
+      examEndIso ||
       '';
   }
 
-  if (!estimatedExamDate) {
+  if (!examPeriodStartDate) {
     return {
+      examPeriodStartDate: '',
       estimatedExamDate: '',
       earlyWindowStartDate: '',
+      registrationDeadlineDate: '',
       recommendedDeadlineDate: '',
       daysUntilExam: null,
       daysUntilDeadline: null,
+      isRegistrationOpen: true,
       reminderStage: 'early_notice',
       urgency: 'info',
+      closedReason: '',
       deadlineAdvice:
-        'Nên nộp đơn thi ghép trước kỳ thi 2–3 tuần để GVCN, BCN Khoa duyệt và Phòng Đào tạo kịp lập kế hoạch, danh sách thi.'
+        'Quy định: Nộp đơn đăng ký thi ghép trước thời điểm bắt đầu kỳ thi 02 tuần (14 ngày) để kịp duyệt 3 cấp và Phòng Đào tạo lập kế hoạch thi.'
     };
   }
 
-  const daysUntilExam = diffDaysIso(todayIso, estimatedExamDate);
-  const earlyWindowStartDate = shiftIsoDate(estimatedExamDate, -EARLY_WINDOW_DAYS);
-  const recommendedDeadlineDate = shiftIsoDate(estimatedExamDate, -RECOMMENDED_LEAD_DAYS);
-  const daysUntilDeadline = daysUntilExam != null ? daysUntilExam - RECOMMENDED_LEAD_DAYS : null;
-  const deadlineVi = formatViDate(recommendedDeadlineDate);
-  const examVi = formatViDate(estimatedExamDate);
+  const daysUntilExam = diffDaysIso(todayIso, examPeriodStartDate);
+  const daysUntilEnd = examEndIso ? diffDaysIso(todayIso, examEndIso) : daysUntilExam;
+  const registrationDeadlineDate = shiftIsoDate(examPeriodStartDate, -MAKEUP_DEADLINE_LEAD_DAYS);
+  const earlyWindowStartDate = shiftIsoDate(registrationDeadlineDate, -MAKEUP_OPEN_REMINDER_DAYS);
+  const daysUntilDeadline = diffDaysIso(todayIso, registrationDeadlineDate);
+  const deadlineVi = formatViDate(registrationDeadlineDate);
+  const startVi = formatViDate(examPeriodStartDate);
 
+  let isRegistrationOpen = daysUntilDeadline >= 0;
   let reminderStage = 'early_notice';
   let urgency = 'info';
-  let deadlineAdvice = `Dự kiến thi từ ${examVi}. Nên nộp đơn trước ${deadlineVi} (trước kỳ thi 2–3 tuần) để Phòng Đào tạo lập kế hoạch và danh sách thi.`;
+  let closedReason = '';
+  let deadlineAdvice = `Thi từ ${startVi}. Hạn nộp: ${deadlineVi} (trước 14 ngày, còn ${daysUntilDeadline} ngày).`;
 
-  if (daysUntilExam < 0) {
+  if (daysUntilEnd != null && daysUntilEnd < 0) {
+    isRegistrationOpen = false;
     reminderStage = 'past_exam';
     urgency = 'expired';
-    deadlineAdvice = `Mốc thi dự kiến (${examVi}) đã qua.`;
-  } else if (daysUntilExam <= FINAL_CALL_DAYS) {
+    closedReason = `Đợt thi từ ${startVi} đã kết thúc.`;
+    deadlineAdvice = closedReason;
+  } else if (daysUntilExam <= 0) {
+    isRegistrationOpen = false;
+    reminderStage = 'registration_closed';
+    urgency = 'closed';
+    closedReason = `Kỳ thi đã bắt đầu ${startVi} (hết hạn nộp từ ${deadlineVi}, trước 14 ngày).`;
+    deadlineAdvice = closedReason;
+  } else if (daysUntilDeadline < 0) {
+    isRegistrationOpen = false;
+    reminderStage = 'registration_closed';
+    urgency = 'closed';
+    closedReason = `Hết hạn nộp từ ${deadlineVi} (cần nộp trước kỳ thi ${startVi} 14 ngày, hiện còn ${daysUntilExam} ngày).`;
+    deadlineAdvice = closedReason;
+  } else if (daysUntilDeadline <= MAKEUP_FINAL_CALL_DAYS) {
     reminderStage = 'final_call';
     urgency = 'critical';
-    deadlineAdvice = `Sát kỳ thi (còn ${daysUntilExam} ngày, dự kiến ${examVi}) — Cần nộp đơn thi ghép ngay để kịp GVCN, Khoa duyệt và P. Đào tạo xếp danh sách thi.`;
-  } else if (daysUntilExam <= RECOMMENDED_LEAD_DAYS) {
-    reminderStage = 'window_2w';
+    deadlineAdvice =
+      daysUntilDeadline === 0
+        ? `Hôm nay (${deadlineVi}) là hạn chót nộp đơn thi ghép (thi từ ${startVi}).`
+        : `Còn ${daysUntilDeadline} ngày tới hạn nộp (${deadlineVi}, thi từ ${startVi}).`;
+  } else if (daysUntilDeadline <= MAKEUP_SOON_REMINDER_DAYS) {
+    reminderStage = 'deadline_soon';
     urgency = 'urgent';
-    deadlineAdvice = `Còn ${daysUntilExam} ngày tới kỳ thi (${examVi}) — Đang ở mốc hạn khuyến nghị 2 tuần, hãy nộp đơn ngay để P. Đào tạo lập kế hoạch & danh sách thi.`;
-  } else if (daysUntilExam <= EARLY_WINDOW_DAYS) {
-    reminderStage = 'window_3w';
+    deadlineAdvice = `Còn ${daysUntilDeadline} ngày tới hạn nộp (${deadlineVi}, thi từ ${startVi}).`;
+  } else if (daysUntilDeadline <= MAKEUP_OPEN_REMINDER_DAYS) {
+    reminderStage = 'open_window';
     urgency = 'recommended';
-    deadlineAdvice = `Còn ${daysUntilExam} ngày tới kỳ thi (${examVi}) — Khung nộp sớm 2–3 tuần (nên nộp trước ${deadlineVi}) để kịp ký 3 cấp & P. Đào tạo lập kế hoạch thi.`;
+    deadlineAdvice = `Hạn nộp: ${deadlineVi} (còn ${daysUntilDeadline} ngày, thi từ ${startVi}).`;
   }
 
   return {
-    estimatedExamDate,
+    examPeriodStartDate,
+    estimatedExamDate: examPeriodStartDate,
     earlyWindowStartDate,
-    recommendedDeadlineDate,
+    registrationDeadlineDate,
+    recommendedDeadlineDate: registrationDeadlineDate,
     daysUntilExam,
     daysUntilDeadline,
+    isRegistrationOpen,
     reminderStage,
     urgency,
+    closedReason,
     deadlineAdvice
+  };
+}
+
+/**
+ * Hàm thuần: Tính thời hạn nộp đơn XIN HOÃN THI (`DON_HOAN_THI`) thống nhất cho mọi hệ đào tạo:
+ * - Quy định: Tính đến HẾT NGÀY DIỄN RA THI (23:59:59 giờ Việt Nam của ngày thi môn học).
+ * - Khi todayIso > examDateIso (daysUntilExam < 0) => isDeferOpen = false (đã hết hạn xin hoãn thi).
+ */
+function evaluateDeferDeadlineWindow(exam = {}, now = new Date()) {
+  const todayIso = getVnTodayIso(now);
+  const examDateIso = parseFlexibleIsoDate(exam.examDate || exam.ngayThi);
+
+  if (!examDateIso) {
+    return {
+      examDateIso: '',
+      deferDeadlineDate: '',
+      daysUntilExam: null,
+      isDeferOpen: true,
+      deferStatus: 'unknown',
+      deferClosedReason: '',
+      deferDeadlineAdvice: 'Hạn nộp đơn xin hoãn thi: đến hết ngày thi.'
+    };
+  }
+
+  const daysUntilExam = diffDaysIso(todayIso, examDateIso);
+  const examVi = formatViDate(examDateIso);
+
+  if (daysUntilExam < 0) {
+    const reason = `Quá ngày thi ${examVi} (chỉ nhận đơn xin hoãn đến hết ngày thi).`;
+    return {
+      examDateIso,
+      deferDeadlineDate: examDateIso,
+      daysUntilExam,
+      isDeferOpen: false,
+      deferStatus: 'closed',
+      deferClosedReason: reason,
+      deferDeadlineAdvice: reason
+    };
+  }
+
+  if (daysUntilExam === 0) {
+    return {
+      examDateIso,
+      deferDeadlineDate: examDateIso,
+      daysUntilExam: 0,
+      isDeferOpen: true,
+      deferStatus: 'last_day',
+      deferClosedReason: '',
+      deferDeadlineAdvice: `Hôm nay (${examVi}) là hạn cuối xin hoãn thi.`
+    };
+  }
+
+  return {
+    examDateIso,
+    deferDeadlineDate: examDateIso,
+    daysUntilExam,
+    isDeferOpen: true,
+    deferStatus: 'open',
+    deferClosedReason: '',
+    deferDeadlineAdvice: `Hạn xin hoãn: hết ngày ${examVi} (còn ${daysUntilExam} ngày).`
   };
 }
 
@@ -427,6 +546,7 @@ function matchDeferredExamsWithUpcomingBatches({
   passedCourseCodes = new Set(),
   submittedMakeupCodes = new Set(),
   studentHeId = null,
+  includeClosed = false,
   now = new Date()
 } = {}) {
   const passedSet = new Set(
@@ -538,8 +658,20 @@ function matchDeferredExamsWithUpcomingBatches({
         ...evaluateMakeupDeadlineWindow(baseOpp, now)
       };
       if (evaluated.reminderStage === 'past_exam') continue;
+      if (!includeClosed && !evaluated.isRegistrationOpen) {
+        if (batch.hocKy && batch.namHoc) {
+          coveredTerms.add(`${batch.hocKy}|${String(batch.namHoc).trim()}`);
+        }
+        continue;
+      }
 
-      seen.add(key);
+      // Đợt đã hết hạn nộp đơn chỉ hiển thị tối đa 1 dòng/đợt cho mỗi môn (tránh lặp nhiều ca thi cùng 1 đợt đã khóa)
+      const dedupeKey = evaluated.isRegistrationOpen
+        ? key
+        : `${String(def.studentCode || '').toUpperCase()}|dot_closed:${batch.idDotThi}|${code || def.idMon}`;
+      if (seen.has(dedupeKey)) continue;
+
+      seen.add(dedupeKey);
       if (batch.hocKy && batch.namHoc) {
         coveredTerms.add(`${batch.hocKy}|${String(batch.namHoc).trim()}`);
       }
@@ -625,6 +757,7 @@ function matchDeferredExamsWithUpcomingBatches({
         ...evaluateMakeupDeadlineWindow(baseOpp, now)
       };
       if (evaluated.reminderStage === 'past_exam') continue;
+      if (!includeClosed && !evaluated.isRegistrationOpen) continue;
 
       seen.add(key);
       opportunities.push(evaluated);
@@ -635,14 +768,19 @@ function matchDeferredExamsWithUpcomingBatches({
 }
 
 /**
- * Dựng nội dung Push Notification nhắc sinh viên đăng ký Thi ghép theo từng mốc thời gian
- * (đầu kỳ, trước 3 tuần, trước 2 tuần, nhắc chót 10 ngày)
+ * Dựng nội dung Push Notification nhắc sinh viên đăng ký Thi ghép theo từng mốc TRƯỚC HẠN CHÓT NỘP ĐƠN
+ * (Quy định: hạn chót = ngày bắt đầu kỳ thi - 14 ngày; nhắc ở đầu kỳ, trước hạn 14 ngày, 7 ngày, 3 ngày cuối)
  */
 function buildDeferredExamPush(opp) {
   const stage = opp.reminderStage || 'early_notice';
-  const examVi = formatViDate(opp.estimatedExamDate);
-  const deadlineVi = formatViDate(opp.recommendedDeadlineDate);
-  const daysStr = opp.daysUntilExam != null ? `còn ${opp.daysUntilExam} ngày` : '';
+  const startVi = formatViDate(opp.examPeriodStartDate || opp.estimatedExamDate);
+  const deadlineVi = formatViDate(opp.registrationDeadlineDate || opp.recommendedDeadlineDate);
+  const daysDeadlineStr =
+    opp.daysUntilDeadline != null
+      ? opp.daysUntilDeadline === 0
+        ? 'hôm nay là hạn chót'
+        : `còn ${opp.daysUntilDeadline} ngày`
+      : '';
 
   const baseData = {
     type: 'deferred_exam_makeup',
@@ -657,31 +795,35 @@ function buildDeferredExamPush(opp) {
     examBatchName: opp.examBatchName,
     examStartDate: opp.examStartDate || '',
     examEndDate: opp.examEndDate || '',
+    examPeriodStartDate: opp.examPeriodStartDate || opp.estimatedExamDate || '',
     estimatedExamDate: opp.estimatedExamDate || '',
+    registrationDeadlineDate: opp.registrationDeadlineDate || opp.recommendedDeadlineDate || '',
     recommendedDeadlineDate: opp.recommendedDeadlineDate || '',
+    daysUntilDeadline: opp.daysUntilDeadline ?? null,
+    isRegistrationOpen: opp.isRegistrationOpen !== false,
     deferredReason: opp.deferredReason || ''
   };
 
   if (stage === 'final_call') {
     return {
-      title: `🚨 Sát kỳ thi (${daysStr}): Nộp ngay đơn thi ghép ${opp.courseName}`,
-      body: `Môn ${opp.courseName} (${opp.courseCode}) dự kiến thi từ ${examVi}. Hãy hoàn tất đơn thi ghép ngay trên Một cửa (cần qua GVCN, BCN Khoa, P. Đào tạo) để kịp xếp danh sách thi!`,
+      title: `🚨 Sắp hết hạn (${daysDeadlineStr}): Thi ghép ${opp.courseName}`,
+      body: `Môn ${opp.courseName} (${opp.courseCode}) thi từ ${startVi}. Hạn nộp: ${deadlineVi} (trước 14 ngày). Nộp ngay trên Một cửa!`,
       data: baseData
     };
   }
 
-  if (stage === 'window_2w') {
+  if (stage === 'deadline_soon') {
     return {
-      title: `⏰ Còn 2 tuần tới kỳ thi: Đăng ký thi ghép ${opp.courseName}`,
-      body: `Môn ${opp.courseName} (${opp.courseCode}) dự kiến thi từ ${examVi}. Nộp đơn thi ghép ngay để GVCN, BCN Khoa duyệt và Phòng Đào tạo lập kế hoạch, danh sách thi gửi các đơn vị.`,
+      title: `⏰ Còn ${opp.daysUntilDeadline} ngày tới hạn: Thi ghép ${opp.courseName}`,
+      body: `Môn ${opp.courseName} (${opp.courseCode}) thi từ ${startVi}. Hạn nộp: ${deadlineVi} (trước 14 ngày). Nộp sớm trên Một cửa để kịp duyệt 3 cấp.`,
       data: baseData
     };
   }
 
-  if (stage === 'window_3w') {
+  if (stage === 'open_window') {
     return {
-      title: `📅 Nhắc sớm trước 3 tuần: Đăng ký thi ghép ${opp.courseName}`,
-      body: `Môn ${opp.courseName} (${opp.courseCode}) dự kiến thi từ ${examVi}. Vui lòng làm đơn thi ghép sớm (trước ${deadlineVi}) để Phòng Đào tạo kịp lập kế hoạch và danh sách thi.`,
+      title: `📅 Mở đăng ký thi ghép (hạn ${deadlineVi}): ${opp.courseName}`,
+      body: `Môn ${opp.courseName} (${opp.courseCode}) thi từ ${startVi}. Hạn nộp: ${deadlineVi} (trước 14 ngày). Nhấn để nộp đơn trên Một cửa.`,
       data: baseData
     };
   }
@@ -691,12 +833,12 @@ function buildDeferredExamPush(opp) {
       ? `HK${opp.examSemester || ''} (${opp.examSchoolYear})`.trim()
       : 'học kỳ hiện tại';
     const wavePart = opp.examWaveNumber && opp.examWaveWeeks
-      ? ` — Đợt ${opp.examWaveNumber} (${opp.examWaveWeeks}${examVi ? `, từ ${examVi}` : ''})`
+      ? ` — Đợt ${opp.examWaveNumber} (${opp.examWaveWeeks}${startVi ? `, từ ${startVi}` : ''})`
       : '';
-    const advice = deadlineVi ? ` Nên nộp đơn trước ${deadlineVi} (trước kỳ thi 2–3 tuần).` : ' Nên nộp đơn trước kỳ thi 2–3 tuần.';
+    const advice = deadlineVi ? ` Hạn nộp: ${deadlineVi} (trước 14 ngày).` : ' Hạn nộp: trước kỳ thi 14 ngày.';
     return {
-      title: `📝 Môn hoãn thi có lớp mở trong kỳ: ${opp.courseName}`,
-      body: `Môn ${opp.courseName} (${opp.courseCode}) có tổ chức trong ${termStr}${wavePart} (${opp.openClassCount || 1} lớp HP).${advice} Nhấn để vào Một cửa đăng ký thi ghép!`,
+      title: `📝 Môn hoãn thi có lớp mở: ${opp.courseName}`,
+      body: `Môn ${opp.courseName} (${opp.courseCode}) mở trong ${termStr}${wavePart} (${opp.openClassCount || 1} lớp HP).${advice}`,
       data: baseData
     };
   }
@@ -705,45 +847,47 @@ function buildDeferredExamPush(opp) {
     opp.examStartDate && opp.examEndDate
       ? ` (${formatViDate(opp.examStartDate)} - ${formatViDate(opp.examEndDate)})`
       : '';
-  const advice = deadlineVi ? ` Nên nộp đơn trước ${deadlineVi} (trước kỳ thi 2–3 tuần).` : '';
+  const advice = deadlineVi ? ` Hạn nộp: ${deadlineVi} (trước 14 ngày).` : ' Hạn nộp: trước kỳ thi 14 ngày.';
   return {
     title: `📝 Đợt thi sắp tới có môn hoãn thi: ${opp.courseName}`,
-    body: `${opp.examBatchName}${periodStr} tổ chức thi môn ${opp.courseName} (${opp.courseCode}).${advice} Nhấn để chuyển sang Một cửa đăng ký thi ghép!`,
+    body: `${opp.examBatchName}${periodStr} có thi môn ${opp.courseName} (${opp.courseCode}).${advice}`,
     data: baseData
   };
 }
 
 /**
- * Dựng Email nhắc sớm nộp đơn thi ghép gửi tới email trường của sinh viên (@tuaf.edu.vn)
+ * Dựng Email nhắc nộp đơn thi ghép đúng hạn gửi tới email trường của sinh viên (@tuaf.edu.vn)
  */
 function buildDeferredExamEmail({ student = {}, opp = {} } = {}) {
   const push = buildDeferredExamPush(opp);
-  const examVi = formatViDate(opp.estimatedExamDate) || 'Cuối học kỳ hiện tại';
-  const deadlineVi = formatViDate(opp.recommendedDeadlineDate) || 'Trước kỳ thi 2–3 tuần';
+  const startVi = formatViDate(opp.examPeriodStartDate || opp.estimatedExamDate) || 'Theo kế hoạch kỳ thi';
+  const deadlineVi =
+    formatViDate(opp.registrationDeadlineDate || opp.recommendedDeadlineDate) ||
+    'Trước ngày bắt đầu kỳ thi 14 ngày';
   const fullName = escapeHtml(student.fullName || student.username || 'Sinh viên');
   const stageBadge =
     opp.reminderStage === 'final_call'
-      ? '<span style="background:#fee2e2;color:#b91c1c;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">NHẮC CHÓT — SÁT KỲ THI</span>'
-      : opp.reminderStage === 'window_2w'
-      ? '<span style="background:#ffedd5;color:#c2410c;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">HẠN KHUYẾN NGHỊ — TRƯỚC KỲ THI 2 TUẦN</span>'
-      : '<span style="background:#fef3c7;color:#92400e;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">NHẮC NỘP SỚM — TRƯỚC KỲ THI 2–3 TUẦN</span>';
+      ? '<span style="background:#fee2e2;color:#b91c1c;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">NHẮC CHÓT — SẮP HẾT HẠN NỘP ĐƠN</span>'
+      : opp.reminderStage === 'deadline_soon'
+      ? '<span style="background:#ffedd5;color:#c2410c;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">NHẮC GẤP — CÒN 1 TUẦN TỚI HẠN CHÓT</span>'
+      : '<span style="background:#fef3c7;color:#92400e;padding:3px 10px;border-radius:12px;font-weight:700;font-size:12px;">ĐANG MỞ ĐĂNG KÝ THI GHÉP</span>';
 
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;color:#0f172a;line-height:1.6;">
       <div style="background:#15803d;color:#ffffff;padding:16px 20px;border-radius:10px 10px 0 0;">
-        <h2 style="margin:0;font-size:17px;">Phòng Đào tạo TUAF — Nhắc đăng ký Thi ghép sớm</h2>
+        <h2 style="margin:0;font-size:17px;">Phòng Đào tạo TUAF — Nhắc thời hạn đăng ký Thi ghép</h2>
       </div>
       <div style="border:1px solid #e2e8f0;border-top:none;padding:20px;border-radius:0 0 10px 10px;background:#ffffff;">
         <p style="margin-top:0;">${stageBadge}</p>
         <p>Chào <strong>${fullName}</strong> (${escapeHtml(student.username || '')}),</p>
-        <p>Hệ thống ghi nhận bạn có học phần đã hoãn thi đang được tổ chức thi/giảng dạy trong kỳ này:</p>
+        <p>Hệ thống ghi nhận bạn có học phần đã hoãn thi đang có đợt thi sắp mở tiếp nhận đăng ký thi ghép:</p>
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 14px;margin:12px 0;">
           <div><strong>Học phần:</strong> ${escapeHtml(opp.courseName || '')} (${escapeHtml(opp.courseCode || '')})</div>
           <div><strong>Đợt / Học kỳ:</strong> ${escapeHtml(opp.examBatchName || '')}</div>
-          <div><strong>Dự kiến thi từ:</strong> ${escapeHtml(examVi)}</div>
-          <div><strong>Hạn khuyến nghị nộp đơn:</strong> <strong style="color:#b91c1c;">${escapeHtml(deadlineVi)}</strong></div>
+          <div><strong>Ngày bắt đầu kỳ thi:</strong> ${escapeHtml(startVi)}</div>
+          <div><strong>Hạn chót nộp đơn (trước kỳ thi 14 ngày):</strong> <strong style="color:#b91c1c;">${escapeHtml(deadlineVi)}</strong></div>
         </div>
-        <p><strong>Lưu ý quan trọng:</strong> Đơn đăng ký thi ghép cần đi qua 3 cấp phê duyệt (<strong>Sinh viên ký → GVCN → Ban Chủ nhiệm Khoa → Phòng Đào tạo</strong>). Bạn vui lòng làm đơn <strong>trước kỳ thi từ 2 đến 3 tuần</strong> để Phòng Đào tạo có thời gian lập kế hoạch thi và gửi danh sách thi tới các đơn vị liên quan.</p>
+        <p><strong>Quy định bắt buộc:</strong> Thời hạn nộp đơn đăng ký thi ghép là <strong>trước thời điểm bắt đầu kỳ thi 02 tuần (14 ngày)</strong>. Sau thời hạn này, hệ thống sẽ đóng tiếp nhận cho đợt thi tương ứng. Đơn cần qua 3 cấp phê duyệt (<strong>Sinh viên ký → GVCN → Ban Chủ nhiệm Khoa → Phòng Đào tạo</strong>), vì vậy bạn cần nộp sớm để kịp xử lý.</p>
         <p style="margin-bottom:0;">Hãy mở ứng dụng <strong>TUAF Schedule → Một Cửa → Xin hoãn thi &amp; Đăng ký thi ghép → Tab Đăng ký thi ghép</strong> để nộp đơn trực tuyến.</p>
       </div>
     </div>
@@ -956,32 +1100,38 @@ async function fetchStudentUpcomingExams(pool, idSv) {
       ORDER BY COALESCE(mtp.Ngay_thi, dtp.Ngay_thi, t.Ngay_thi) ASC, COALESCE(mtp.Tu_tiet, dtp.Tu_tiet, t.Tu_tiet) ASC
     `);
 
-  return (res.recordset || []).map((r) => ({
-    idThi: r.idThi,
-    idDotThi: r.idDotThi || null,
-    idMon: r.idMon,
-    courseCode: normalizeCourseCode(r.courseCode),
-    courseName: String(r.courseName || '').trim(),
-    semester: r.semester || null,
-    schoolYear: String(r.schoolYear || '').trim(),
-    examBatchName: buildExamBatchDisplayName({
-      moTa: r.moTa,
-      tenDot: r.tenDot,
-      hocKy: r.semester,
-      namHoc: r.schoolYear,
-    }),
-    examDate: formatIsoDate(r.ngayThi),
-    examPeriod: formatPeriodRange(r.tuTiet, r.soTiet, r.gioThi),
-    examRoom: String(r.examRoom || '').trim(),
-    sbd: String(r.sbd || '').trim(),
-    examClassName: String(r.examClassName || '').trim(),
-  }));
+  return (res.recordset || []).map((r) => {
+    const base = {
+      idThi: r.idThi,
+      idDotThi: r.idDotThi || null,
+      idMon: r.idMon,
+      courseCode: normalizeCourseCode(r.courseCode),
+      courseName: String(r.courseName || '').trim(),
+      semester: r.semester || null,
+      schoolYear: String(r.schoolYear || '').trim(),
+      examBatchName: buildExamBatchDisplayName({
+        moTa: r.moTa,
+        tenDot: r.tenDot,
+        hocKy: r.semester,
+        namHoc: r.schoolYear,
+      }),
+      examDate: formatIsoDate(r.ngayThi),
+      examPeriod: formatPeriodRange(r.tuTiet, r.soTiet, r.gioThi),
+      examRoom: String(r.examRoom || '').trim(),
+      sbd: String(r.sbd || '').trim(),
+      examClassName: String(r.examClassName || '').trim(),
+    };
+    return {
+      ...base,
+      ...evaluateDeferDeadlineWindow(base),
+    };
+  });
 }
 
 /**
  * Ngữ cảnh đầy đủ cho dịch vụ Một cửa Khảo thí 2 Tab (Xin hoãn thi + Đăng ký thi ghép)
  */
-async function getStudentExamOneStopContext(user, { studentProfile = null } = {}) {
+async function getStudentExamOneStopContext(user, { studentProfile = null, now = new Date() } = {}) {
   const empty = { deferrableExams: [], deferredCourses: [], upcomingBatches: [] };
   if (!user || !user.tuafStudentId) return empty;
   try {
@@ -1036,16 +1186,44 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
 
     // LỌC CỨNG danh sách đợt thi sắp mở đúng theo hệ đào tạo (ID_he) của sinh viên ("của hệ nào load ra của hệ đó"),
     // đồng thời bổ sung các đợt thi dự kiến của học kỳ kế tiếp (theo tuần OT) nếu PĐT chưa tạo TCT_DotThi chính thức.
+    // Gắn kèm trạng thái thời hạn nộp đơn (trước ngày bắt đầu kỳ thi 14 ngày): Phương án A — sắp đợt còn hạn lên trước,
+    // đợt quá hạn nằm sau (mờ & khóa chọn) để SV hiểu rõ lý do.
     const officialBatches = [...rawBatches]
       .filter((b) => matchesStudentHe(b.heId, studentHeId))
       .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
     const studentActiveTermCourses = (activeTermCourses || []).filter((tc) =>
       matchesStudentHe(tc.heId, studentHeId)
     );
-    const plannedBatches = buildPlannedUpcomingBatches(studentActiveTermCourses, officialBatches);
-    const upcomingBatches = [...officialBatches, ...plannedBatches].sort((a, b) =>
-      String(a.startDate || '').localeCompare(String(b.startDate || ''))
-    );
+    const plannedBatches = buildPlannedUpcomingBatches(studentActiveTermCourses, officialBatches, now);
+    const upcomingBatches = [...officialBatches, ...plannedBatches]
+      .map((b) => ({
+        ...b,
+        ...evaluateMakeupDeadlineWindow({ examStartDate: b.startDate, examEndDate: b.endDate }, now)
+      }))
+      .filter((b) => b.reminderStage !== 'past_exam')
+      .sort((a, b) => {
+        if (a.isRegistrationOpen !== b.isRegistrationOpen) {
+          return a.isRegistrationOpen ? -1 : 1;
+        }
+        return a.isRegistrationOpen
+          ? String(a.startDate || '').localeCompare(String(b.startDate || ''))
+          : String(b.startDate || '').localeCompare(String(a.startDate || ''));
+      });
+
+    // Đánh giá lại thời hạn xin hoãn thi theo mốc `now` và sắp môn còn hạn lên trước, môn quá hạn (7 ngày gần nhất) nằm sau
+    const evaluatedDeferrableExams = (deferrableExams || [])
+      .map((ex) => ({
+        ...ex,
+        ...evaluateDeferDeadlineWindow(ex, now)
+      }))
+      .sort((a, b) => {
+        if (a.isDeferOpen !== b.isDeferOpen) {
+          return a.isDeferOpen ? -1 : 1;
+        }
+        return a.isDeferOpen
+          ? String(a.examDate || '').localeCompare(String(b.examDate || ''))
+          : String(b.examDate || '').localeCompare(String(a.examDate || ''));
+      });
 
     // Hợp nhất các môn hoãn thi từ CSDL (Hoan_thi=1) + đơn DON_HOAN_THI đã nộp/duyệt trên App
     const mergedDeferredMap = new Map();
@@ -1085,7 +1263,7 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       }
     }
 
-    // Ghép danh sách đợt thi / môn tổ chức trong kỳ phù hợp (đúng hệ đào tạo, khác đợt vừa hoãn, chưa qua ngày thi)
+    // Ghép danh sách đợt thi / môn tổ chức trong kỳ phù hợp (đúng hệ đào tạo, khác đợt vừa hoãn, includeClosed=true cho Phương án A)
     const matchedOpps = matchDeferredExamsWithUpcomingBatches({
       deferredRows: Array.from(mergedDeferredMap.values()).map((d) => ({
         studentCode: user.username,
@@ -1101,8 +1279,17 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       activeTermCourses,
       passedCourseCodes: passedCodes,
       submittedMakeupCodes,
-      studentHeId
-    }).sort((a, b) => String(a.estimatedExamDate || '').localeCompare(String(b.estimatedExamDate || '')));
+      studentHeId,
+      includeClosed: true,
+      now
+    }).sort((a, b) => {
+      if (a.isRegistrationOpen !== b.isRegistrationOpen) {
+        return a.isRegistrationOpen ? -1 : 1;
+      }
+      return a.isRegistrationOpen
+        ? String(a.examPeriodStartDate || '').localeCompare(String(b.examPeriodStartDate || ''))
+        : String(b.examPeriodStartDate || '').localeCompare(String(a.examPeriodStartDate || ''));
+    });
 
     const oppsByCode = new Map();
     for (const opp of matchedOpps) {
@@ -1114,22 +1301,28 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
     const deferredCourses = Array.from(mergedDeferredMap.values()).map((d) => {
       const key = d.courseCode || String(d.idMon || d.courseName);
       const opts = oppsByCode.get(key) || [];
-      const primaryOpt = opts[0] || null;
+      const primaryOpt = opts.find((o) => o.isRegistrationOpen) || opts[0] || null;
       return {
         ...d,
         alreadySubmitted: Boolean(d.courseCode && submittedMakeupCodes.has(d.courseCode)),
+        hasOpenOption: opts.some((o) => o.isRegistrationOpen),
+        examPeriodStartDate: primaryOpt?.examPeriodStartDate || '',
         estimatedExamDate: primaryOpt?.estimatedExamDate || '',
+        registrationDeadlineDate: primaryOpt?.registrationDeadlineDate || '',
         recommendedDeadlineDate: primaryOpt?.recommendedDeadlineDate || '',
         daysUntilExam: primaryOpt?.daysUntilExam ?? null,
+        daysUntilDeadline: primaryOpt?.daysUntilDeadline ?? null,
+        isRegistrationOpen: primaryOpt ? Boolean(primaryOpt.isRegistrationOpen) : upcomingBatches.some((b) => b.isRegistrationOpen),
         reminderStage: primaryOpt?.reminderStage || 'early_notice',
         urgency: primaryOpt?.urgency || 'info',
+        closedReason: primaryOpt?.closedReason || '',
         deadlineAdvice: primaryOpt?.deadlineAdvice || '',
         upcomingOptions: opts,
       };
     });
 
     return {
-      deferrableExams,
+      deferrableExams: evaluatedDeferrableExams,
       deferredCourses,
       upcomingBatches: upcomingBatches.slice(0, 20),
     };
@@ -1241,8 +1434,9 @@ async function getStudentDeferredExamOpportunities(user, { now = new Date() } = 
       passedCourseCodes: passedCodes,
       submittedMakeupCodes,
       studentHeId,
+      includeClosed: false,
       now
-    }).filter((opp) => opp.reminderStage !== 'past_exam');
+    }).filter((opp) => opp.isRegistrationOpen);
   } catch (err) {
     console.warn('⚠️ [DeferredExam] Lỗi tải cơ hội thi ghép:', err.message);
     return [];
@@ -1361,8 +1555,9 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
       passedCourseCodes: passedCodes,
       submittedMakeupCodes,
       studentHeId,
+      includeClosed: false,
       now
-    }).filter((o) => o.reminderStage !== 'past_exam');
+    }).filter((o) => o.isRegistrationOpen);
 
     if (opps.length === 0) continue;
 
@@ -1419,10 +1614,10 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
         if (created) pushesQueued += 1;
       }
 
-      // 2. Gửi Email trường (@tuaf.edu.vn) tại các mốc quan trọng (trước 3 tuần, 2 tuần, nhắc chót 10 ngày)
+      // 2. Gửi Email trường (@tuaf.edu.vn) tại các mốc quan trọng trước hạn chót (trước hạn 14 ngày, 7 ngày, 3 ngày cuối)
       const shouldSendEmail =
         studentEmail &&
-        (stage === 'window_3w' || stage === 'window_2w' || stage === 'final_call');
+        (stage === 'open_window' || stage === 'deadline_soon' || stage === 'final_call');
       if (shouldSendEmail) {
         const emailDedupeKey = `deferred_exam_email:${studentCodeKey}:${scopeTag}:${opp.courseCode}:${stage}`;
         const [, emailMarkerCreated] = await OutboxModel.findOrCreate({
@@ -1465,10 +1660,263 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
   };
 }
 
+/**
+ * Kiểm tra hợp lệ thời hạn nộp đơn phía Backend cho 2 thủ tục Khảo thí Một cửa:
+ * - DANG_KY_THI_GHEP: Bắt buộc nộp trước ngày bắt đầu kỳ thi ít nhất 14 ngày (thống nhất mọi hệ).
+ * - DON_HOAN_THI: Bắt buộc nộp chậm nhất đến hết ngày diễn ra môn thi (23:59:59 giờ VN).
+ */
+async function validateExamOneStopSubmission({
+  serviceCode = '',
+  selectedExams = [],
+  formData = {},
+  studentTuafId = null,
+  pool = null,
+  deps = {},
+  now = new Date()
+} = {}) {
+  const code = String(serviceCode || '').trim().toUpperCase();
+  if (code !== 'DANG_KY_THI_GHEP' && code !== 'DON_HOAN_THI') {
+    return { valid: true, violations: [] };
+  }
+
+  const exams = Array.isArray(selectedExams) ? selectedExams : [];
+  const violations = [];
+
+  if (code === 'DANG_KY_THI_GHEP') {
+    // 1. Tra cứu ngày bắt đầu chính thức từ TCT_DotThi cho các idDotThi dạng số
+    const numericDotIds = Array.from(
+      new Set(
+        exams
+          .map((e) => e?.idDotThi)
+          .filter((v) => v != null && /^\d+$/.test(String(v).trim()))
+          .map((v) => Number(v))
+      )
+    );
+    const officialBatchMap = new Map();
+    if (numericDotIds.length > 0) {
+      if (typeof deps.fetchBatchMapByIds === 'function') {
+        const fetched = await deps.fetchBatchMapByIds(numericDotIds);
+        for (const [k, v] of Object.entries(fetched || {})) {
+          officialBatchMap.set(Number(k), v);
+        }
+      } else if (pool) {
+        try {
+          const r = await pool.request().query(`
+            SELECT
+              ID_dot_thi AS idDotThi,
+              Ten_dot AS tenDot,
+              Mo_ta AS moTa,
+              Tu_ngay AS tuNgay,
+              Den_ngay AS denNgay
+            FROM TCT_DotThi
+            WHERE ID_dot_thi IN (${numericDotIds.join(',')})
+          `);
+          for (const row of r.recordset || []) {
+            officialBatchMap.set(Number(row.idDotThi), {
+              startDate: formatIsoDate(row.tuNgay),
+              endDate: formatIsoDate(row.denNgay),
+              examBatchName: buildExamBatchDisplayName(row)
+            });
+          }
+        } catch (_err) {}
+      }
+    }
+
+    // 2. Tra cứu ngày bắt đầu dự kiến cho các idDotThi dạng plan_<kyDangKy>_w<waveNum>
+    const planIds = Array.from(
+      new Set(
+        exams
+          .map((e) => String(e?.idDotThi || '').trim())
+          .filter((s) => /^plan_\d+_w\d+$/i.test(s))
+      )
+    );
+    const plannedBatchMap = new Map();
+    if (planIds.length > 0) {
+      if (typeof deps.fetchPlannedBatchMapByIds === 'function') {
+        const fetched = await deps.fetchPlannedBatchMapByIds(planIds);
+        for (const [k, v] of Object.entries(fetched || {})) {
+          plannedBatchMap.set(String(k), v);
+        }
+      } else if (pool) {
+        try {
+          const activeCourses = await fetchActiveTermCourses(pool);
+          const plannedList = buildPlannedUpcomingBatches(activeCourses, [], now);
+          for (const pb of plannedList) {
+            plannedBatchMap.set(String(pb.idDotThi), {
+              startDate: pb.startDate,
+              endDate: pb.endDate,
+              examBatchName: pb.examBatchName
+            });
+          }
+        } catch (_err) {}
+      }
+    }
+
+    const targets = exams.length > 0 ? exams : [{
+      courseName: formData?.courseName || '',
+      courseCode: formData?.courseCode || '',
+      examBatchName: formData?.examBatchName || '',
+      examPeriodStartDate: formData?.examPeriodStartDate || formData?.examStartDate || '',
+      examDate: formData?.examDate || ''
+    }];
+
+    for (const ex of targets) {
+      const dotStr = ex?.idDotThi != null ? String(ex.idDotThi).trim() : '';
+      let startDate = '';
+      let endDate = '';
+      let batchLabel = String(ex?.examBatchName || '').trim();
+
+      if (/^\d+$/.test(dotStr) && officialBatchMap.has(Number(dotStr))) {
+        const info = officialBatchMap.get(Number(dotStr));
+        startDate = info.startDate || '';
+        endDate = info.endDate || '';
+        if (!batchLabel && info.examBatchName) batchLabel = info.examBatchName;
+      } else if (plannedBatchMap.has(dotStr)) {
+        const info = plannedBatchMap.get(dotStr);
+        startDate = info.startDate || '';
+        endDate = info.endDate || '';
+        if (!batchLabel && info.examBatchName) batchLabel = info.examBatchName;
+      } else {
+        startDate = parseFlexibleIsoDate(
+          ex?.examPeriodStartDate || ex?.examStartDate || ex?.startDate || ex?.examDate
+        );
+        endDate = parseFlexibleIsoDate(ex?.examEndDate || ex?.endDate);
+      }
+
+      if (!startDate) continue;
+      const evalRes = evaluateMakeupDeadlineWindow(
+        { examStartDate: startDate, examEndDate: endDate },
+        now
+      );
+      if (!evalRes.isRegistrationOpen) {
+        violations.push({
+          courseCode: String(ex?.courseCode || '').trim(),
+          courseName: String(ex?.courseName || '').trim(),
+          examBatchName: batchLabel,
+          examPeriodStartDate: evalRes.examPeriodStartDate,
+          registrationDeadlineDate: evalRes.registrationDeadlineDate,
+          reason: evalRes.closedReason
+        });
+      }
+    }
+
+    if (violations.length > 0) {
+      const first = violations[0];
+      const courseTag = first.courseName
+        ? `${first.courseName}${first.courseCode ? ` (${first.courseCode})` : ''}`
+        : 'học phần đã chọn';
+      return {
+        valid: false,
+        code: 'MAKEUP_DEADLINE_PASSED',
+        message:
+          `Không thể nộp đơn đăng ký thi ghép cho ${courseTag}: ${first.reason} Vui lòng chọn đợt thi kế tiếp còn hạn nộp đơn.` +
+          (violations.length > 1 ? ` (Tổng cộng ${violations.length} môn đã quá hạn nộp đơn.)` : ''),
+        violations
+      };
+    }
+
+    return { valid: true, violations: [] };
+  }
+
+  // DON_HOAN_THI: Thời hạn tính đến hết ngày diễn ra thi
+  const numericThiIds = Array.from(
+    new Set(
+      exams
+        .map((e) => e?.idThi)
+        .filter((v) => v != null && /^\d+$/.test(String(v).trim()))
+        .map((v) => Number(v))
+    )
+  );
+  const thiDateMap = new Map();
+  if (numericThiIds.length > 0) {
+    if (typeof deps.fetchExamDateMapByThiIds === 'function') {
+      const fetched = await deps.fetchExamDateMapByThiIds(numericThiIds, studentTuafId);
+      for (const [k, v] of Object.entries(fetched || {})) {
+        thiDateMap.set(Number(k), parseFlexibleIsoDate(v));
+      }
+    } else if (pool) {
+      try {
+        const req = pool.request();
+        let querySql = `
+          SELECT
+            t.ID_thi AS idThi,
+            t.Ngay_thi AS ngayThi
+          FROM MARK_TochucThi_TC t
+          WHERE t.ID_thi IN (${numericThiIds.join(',')})
+        `;
+        if (studentTuafId) {
+          req.input('idSv', sql.NVarChar(100), String(studentTuafId));
+          querySql = `
+            SELECT
+              t.ID_thi AS idThi,
+              COALESCE(mtp.Ngay_thi, dtp.Ngay_thi, t.Ngay_thi) AS ngayThi
+            FROM MARK_TochucThi_TC t
+            LEFT JOIN MARK_TochucThiChiTiet_TC ct ON ct.ID_thi = t.ID_thi AND ct.ID_sv = @idSv
+            LEFT JOIN MARK_ToChucThiPhong_TC mtp ON ct.ID_phong_thi = mtp.ID_phong_thi
+            LEFT JOIN TCT_DotThi_Phong dtp ON COALESCE(mtp.ID_dot_thi_phong, ct.ID_phong_thi) = dtp.ID_dot_thi_phong
+            WHERE t.ID_thi IN (${numericThiIds.join(',')})
+          `;
+        }
+        const r = await req.query(querySql);
+        for (const row of r.recordset || []) {
+          const iso = formatIsoDate(row.ngayThi);
+          if (iso) thiDateMap.set(Number(row.idThi), iso);
+        }
+      } catch (_err) {}
+    }
+  }
+
+  const deferTargets = exams.length > 0 ? exams : [{
+    courseName: formData?.courseName || '',
+    courseCode: formData?.courseCode || '',
+    examDate: formData?.examDate || ''
+  }];
+
+  for (const ex of deferTargets) {
+    const thiStr = ex?.idThi != null ? String(ex.idThi).trim() : '';
+    const resolvedDate =
+      (/^\d+$/.test(thiStr) && thiDateMap.get(Number(thiStr))) ||
+      parseFlexibleIsoDate(ex?.examDate);
+    if (!resolvedDate) continue;
+
+    const evalRes = evaluateDeferDeadlineWindow({ examDate: resolvedDate }, now);
+    if (!evalRes.isDeferOpen) {
+      violations.push({
+        courseCode: String(ex?.courseCode || '').trim(),
+        courseName: String(ex?.courseName || '').trim(),
+        examDate: evalRes.examDateIso,
+        reason: evalRes.deferClosedReason
+      });
+    }
+  }
+
+  if (violations.length > 0) {
+    const first = violations[0];
+    const courseTag = first.courseName
+      ? `${first.courseName}${first.courseCode ? ` (${first.courseCode})` : ''}`
+      : 'môn học đã chọn';
+    return {
+      valid: false,
+      code: 'DEFER_DEADLINE_PASSED',
+      message:
+        `Không thể nộp đơn xin hoãn thi cho ${courseTag}: ${first.reason}` +
+        (violations.length > 1 ? ` (Tổng cộng ${violations.length} môn đã quá hạn xin hoãn thi.)` : ''),
+      violations
+    };
+  }
+
+  return { valid: true, violations: [] };
+}
+
 module.exports = {
+  MAKEUP_DEADLINE_LEAD_DAYS,
+  MAKEUP_OPEN_REMINDER_DAYS,
+  MAKEUP_SOON_REMINDER_DAYS,
+  MAKEUP_FINAL_CALL_DAYS,
   EARLY_WINDOW_DAYS,
   RECOMMENDED_LEAD_DAYS,
   FINAL_CALL_DAYS,
+  parseFlexibleIsoDate,
   matchesStudentHe,
   hasDateRangeOverlap,
   groupPlannedExamWaves,
@@ -1477,6 +1925,8 @@ module.exports = {
   buildPlannedUpcomingBatches,
   buildExamBatchDisplayName,
   evaluateMakeupDeadlineWindow,
+  evaluateDeferDeadlineWindow,
+  validateExamOneStopSubmission,
   extractSubmittedMakeupCourseCodes,
   matchDeferredExamsWithUpcomingBatches,
   buildDeferredExamPush,

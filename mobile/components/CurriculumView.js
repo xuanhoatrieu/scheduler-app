@@ -15,6 +15,7 @@ import {
   getMyRetakeClassOpportunities,
 } from '../services/api';
 import { Colors } from '../theme/colors';
+import RetakeSuggestionModal from './RetakeSuggestionModal';
 
 const STATUS_CONFIG = {
   passed: {
@@ -50,6 +51,8 @@ export default function CurriculumView({ user }) {
   const [gradReqs, setGradReqs] = useState(null);
   const [gradWarning, setGradWarning] = useState(null);
   const [retakeOpps, setRetakeOpps] = useState([]);
+  const [retakeSummary, setRetakeSummary] = useState(null);
+  const [retakeModalVisible, setRetakeModalVisible] = useState(false);
   const [byBlock, setByBlock] = useState([]);
   const [bySemester, setBySemester] = useState([]);
   const [viewMode, setViewMode] = useState('semester'); // 'semester' | 'block'
@@ -64,7 +67,10 @@ export default function CurriculumView({ user }) {
       getMyRetakeClassOpportunities(),
     ]);
     if (warnRes?.success) setGradWarning(warnRes.data || null);
-    if (retakeRes?.success) setRetakeOpps(retakeRes.data || []);
+    if (retakeRes?.success) {
+      setRetakeOpps(retakeRes.data || []);
+      setRetakeSummary(retakeRes.summary || null);
+    }
     if (res.success) {
       setData(res.data || []);
       setSummary(res.summary || null);
@@ -257,32 +263,55 @@ export default function CurriculumView({ user }) {
         </View>
       )}
 
-      {/* 1C. Thông báo môn điểm F chuẩn bị có lớp mở trong đợt ĐKHP sắp tới */}
-      {retakeOpps.length > 0 && (
-        <View
-          style={{
-            marginHorizontal: 16,
-            marginBottom: 12,
-            padding: 14,
-            borderRadius: 16,
-            backgroundColor: '#EFF6FF',
-            borderWidth: 1,
-            borderColor: '#BFDBFE',
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-            <Ionicons name="book-outline" size={18} color="#1D4ED8" />
-            <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#1E3A8A', flex: 1 }}>
-              {retakeOpps.length} môn điểm F sắp mở lớp đăng ký học lại
+      {/* 1C. Gợi ý học lại (F / CĐR < C) và học cải thiện (D / D+ / C) sắp mở lớp */}
+      {retakeOpps.length > 0 && (() => {
+        const reqCount = retakeSummary?.requiredCount ?? retakeOpps.filter((o) => o.category === 'required').length;
+        const impCount = retakeSummary?.improveCount ?? retakeOpps.filter((o) => o.category === 'improve').length;
+        return (
+          <TouchableOpacity
+            style={{
+              marginHorizontal: 16,
+              marginBottom: 12,
+              padding: 14,
+              borderRadius: 16,
+              backgroundColor: reqCount > 0 ? '#FEF2F2' : '#EFF6FF',
+              borderWidth: 1,
+              borderColor: reqCount > 0 ? '#FECACA' : '#BFDBFE',
+            }}
+            activeOpacity={0.85}
+            onPress={() => setRetakeModalVisible(true)}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <Ionicons name="book-outline" size={18} color={reqCount > 0 ? '#DC2626' : '#1D4ED8'} />
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: reqCount > 0 ? '#991B1B' : '#1E3A8A', flex: 1 }}>
+                Gợi ý học lại &amp; cải thiện ({[
+                  reqCount > 0 ? `${reqCount} học lại` : null,
+                  impCount > 0 ? `${impCount} cải thiện` : null,
+                ].filter(Boolean).join(' • ')})
+              </Text>
+              <Ionicons name="chevron-forward" size={16} color={reqCount > 0 ? '#DC2626' : '#1D4ED8'} />
+            </View>
+            {retakeOpps.slice(0, 4).map((item, idx) => (
+              <Text
+                key={idx}
+                style={{
+                  fontSize: 12,
+                  color: item.category === 'required' ? '#991B1B' : '#1E40AF',
+                  marginTop: 3,
+                }}
+              >
+                • [{item.currentGrade || 'F'}] {item.courseName} —{' '}
+                {item.isWishRound
+                  ? `ĐK nguyện vọng (HK${item.semester} ${item.schoolYear})`
+                  : `${item.openClassCount} lớp (HK${item.semester} ${item.schoolYear})`}
+              </Text>
+            ))}
+            <Text style={{ fontSize: 11, fontWeight: '700', color: '#475569', marginTop: 6 }}>
+              Xem chi tiết các lớp sắp mở →
             </Text>
-          </View>
-          {retakeOpps.slice(0, 5).map((item, idx) => (
-            <Text key={idx} style={{ fontSize: 12, color: '#1E40AF', marginTop: 3 }}>
-              • {item.courseName} ({item.courseCode}) — Dự kiến mở {item.openClassCount} lớp (HK{item.semester} {item.schoolYear})
-            </Text>
-          ))}
-        </View>
-      )}
+          </TouchableOpacity>
+        );
+      })()}
 
       {/* 2. Chuẩn đầu ra & Điều kiện tốt nghiệp (Graduation Requirements) */}
       {gradReqs && (
@@ -658,6 +687,11 @@ export default function CurriculumView({ user }) {
           <Text style={styles.emptySubText}>Bấm kéo xuống để làm mới dữ liệu</Text>
         </View>
       )}
+      <RetakeSuggestionModal
+        visible={retakeModalVisible}
+        opportunities={retakeOpps}
+        onClose={() => setRetakeModalVisible(false)}
+      />
     </ScrollView>
   );
 }

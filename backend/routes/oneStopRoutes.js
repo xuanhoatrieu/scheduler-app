@@ -42,6 +42,7 @@ const {
   getStudentDeferredExamOpportunities,
   getStudentExamOneStopContext,
   scanAndNotifyDeferredExams,
+  validateExamOneStopSubmission,
 } = require('../services/deferredExamService');
 const { scanOneStopSla } = require('../jobs/oneStopSlaJob');
 const tuafQueries = require('../services/tuafQueries');
@@ -257,6 +258,10 @@ function sanitizeSelectedExams(rawList) {
       examBatchName: String(item.examBatchName || '').trim().slice(0, 250),
       idThi: item.idThi != null ? Number(item.idThi) || item.idThi : null,
       examDate: String(item.examDate || '').trim().slice(0, 40),
+      examStartDate: String(item.examStartDate || item.startDate || '').trim().slice(0, 40),
+      examEndDate: String(item.examEndDate || item.endDate || '').trim().slice(0, 40),
+      examPeriodStartDate: String(item.examPeriodStartDate || '').trim().slice(0, 40),
+      registrationDeadlineDate: String(item.registrationDeadlineDate || item.recommendedDeadlineDate || '').trim().slice(0, 40),
       examPeriod: String(item.examPeriod || '').trim().slice(0, 80),
       examRoom: String(item.examRoom || '').trim().slice(0, 80),
       sbd: String(item.sbd || '').trim().slice(0, 40),
@@ -826,6 +831,28 @@ router.post('/requests', optionalAuth, async (req, res) => {
     if (selectedExams.length > 0) {
       sanitizedFormData.selectedExams = selectedExams;
       sanitizedFormData.examCount = selectedExams.length;
+    }
+
+    // 4b. Kiểm tra thời hạn nộp đơn bắt buộc cho Khảo thí Một cửa:
+    // - DANG_KY_THI_GHEP: trước ngày bắt đầu kỳ thi 02 tuần (14 ngày), áp dụng mọi hệ
+    // - DON_HOAN_THI: tính đến hết ngày diễn ra môn thi
+    if (service.code === 'DANG_KY_THI_GHEP' || service.code === 'DON_HOAN_THI') {
+      const deadlinePool = await getPool().catch(() => null);
+      const deadlineCheck = await validateExamOneStopSubmission({
+        serviceCode: service.code,
+        selectedExams,
+        formData: effectiveFormData,
+        studentTuafId: req.user?.tuafStudentId || null,
+        pool: deadlinePool,
+      });
+      if (!deadlineCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          code: deadlineCheck.code,
+          message: deadlineCheck.message,
+          violations: deadlineCheck.violations,
+        });
+      }
     }
     if (dbProfile) {
       sanitizedFormData.studentProfile = {

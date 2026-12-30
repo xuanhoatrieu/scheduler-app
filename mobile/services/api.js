@@ -1216,13 +1216,18 @@ export const getMyGraduationWarning = async () => {
   }
 };
 
-/** Sinh viên: Lấy danh sách môn điểm F chuẩn bị mở lớp trong đợt ĐKHP sắp tới */
+/** Sinh viên: Lấy danh sách gợi ý học lại (F, CĐR < C) và học cải thiện (D, D+, C) có lớp sắp mở */
 export const getMyRetakeClassOpportunities = async () => {
   try {
     const response = await api.get('/retake-classes/opportunities');
-    return { success: true, data: response.data?.data || [], total: response.data?.total || 0 };
+    return {
+      success: true,
+      data: response.data?.data || [],
+      total: response.data?.total || 0,
+      summary: response.data?.summary || null,
+    };
   } catch (error) {
-    return { success: false, data: [], total: 0 };
+    return { success: false, data: [], total: 0, summary: null };
   }
 };
 
