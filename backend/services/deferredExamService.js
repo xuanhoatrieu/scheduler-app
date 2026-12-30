@@ -67,13 +67,23 @@ function diffDaysIso(fromIso, toIso) {
  * để GVCN, BCN Khoa duyệt và Phòng Đào tạo kịp lập kế hoạch thi, danh sách thi gửi các bên liên quan.
  */
 function evaluateMakeupDeadlineWindow(opp = {}, now = new Date()) {
-  const estimatedExamDate =
-    opp.examDate ||
-    opp.examStartDate ||
-    opp.plannedExamDate ||
-    (opp.classEndDate ? shiftIsoDate(opp.classEndDate, 7) : '') ||
-    opp.examEndDate ||
-    '';
+  const todayIso = getVnTodayIso(now);
+  let estimatedExamDate = opp.examDate || '';
+  if (!estimatedExamDate && opp.examStartDate) {
+    // Nếu đợt thi đã bắt đầu nhưng chưa kết thúc và chưa có ngày thi cụ thể của môn -> lấy ngày kết thúc đợt
+    if (opp.examStartDate < todayIso && opp.examEndDate && opp.examEndDate >= todayIso) {
+      estimatedExamDate = opp.examEndDate;
+    } else {
+      estimatedExamDate = opp.examStartDate;
+    }
+  }
+  if (!estimatedExamDate) {
+    estimatedExamDate =
+      opp.plannedExamDate ||
+      (opp.classEndDate ? shiftIsoDate(opp.classEndDate, 7) : '') ||
+      opp.examEndDate ||
+      '';
+  }
 
   if (!estimatedExamDate) {
     return {
@@ -89,7 +99,6 @@ function evaluateMakeupDeadlineWindow(opp = {}, now = new Date()) {
     };
   }
 
-  const todayIso = getVnTodayIso(now);
   const daysUntilExam = diffDaysIso(todayIso, estimatedExamDate);
   const earlyWindowStartDate = shiftIsoDate(estimatedExamDate, -EARLY_WINDOW_DAYS);
   const recommendedDeadlineDate = shiftIsoDate(estimatedExamDate, -RECOMMENDED_LEAD_DAYS);
@@ -171,12 +180,245 @@ function buildExamBatchDisplayName(batch = {}) {
   return namHoc ? `${base} (${namHoc})` : base;
 }
 
+function matchesStudentHe(itemHeId, studentHeId) {
+  if (studentHeId == null || Number(studentHeId) <= 0) return true;
+  if (itemHeId == null || Number(itemHeId) <= 0) return false;
+  return Number(itemHeId) === Number(studentHeId);
+}
+
+function hasDateRangeOverlap(startA, endA, startB, endB) {
+  const sA = formatIsoDate(startA);
+  const eA = formatIsoDate(endA) || sA;
+  const sB = formatIsoDate(startB);
+  const eB = formatIsoDate(endB) || sB;
+  if (!sA || !sB) return false;
+  return sA <= eB && sB <= eA;
+}
+
+function formatWeekRangeLabel(startWeek, endWeek) {
+  const s = Number(startWeek);
+  const e = Number(endWeek);
+  if (!Number.isFinite(s) || s <= 0) return '';
+  if (!Number.isFinite(e) || e <= s) return `Tuần ${s}`;
+  return `Tuần ${s}–${e}`;
+}
+
+/**
+ * Gom các tuần Ôn + thi (ID_ky_hieu = 2, 'OT' trong PLAN_KeHoachLop) liên tiếp theo (Nam_hoc, ID_he)
+ * thành từng khung đợt thi dự kiến (VD: ĐHCQ HK2 -> Tuần 34-35 & Tuần 45-46).
+ */
+function groupPlannedExamWaves(otWeekRows = []) {
+  const byScope = new Map();
+  for (const row of otWeekRows || []) {
+    const namHoc = String(row.namHoc || row.Nam_hoc || '').trim();
+    const heId = Number(row.heId ?? row.ID_he);
+    const weekNum = Number(row.weekNum ?? row.Tuan_thu);
+    const startDate = formatIsoDate(row.startDate || row.Tu_ngay);
+    const endDate = formatIsoDate(row.endDate || row.Den_ngay);
+    if (!namHoc || !Number.isFinite(heId) || heId <= 0 || !Number.isFinite(weekNum) || weekNum <= 0 || !startDate) {
+      continue;
+    }
+    const scopeKey = `${namHoc}|${heId}`;
+    if (!byScope.has(scopeKey)) byScope.set(scopeKey, []);
+    byScope.get(scopeKey).push({
+      namHoc,
+      heId,
+      weekNum,
+      startDate,
+      endDate: endDate || startDate,
+      lopCount: Number(row.lopCount) || 0
+    });
+  }
+
+  const waves = [];
+  for (const rows of byScope.values()) {
+    rows.sort((a, b) => a.weekNum - b.weekNum);
+    let current = null;
+    for (const r of rows) {
+      if (current && r.weekNum === current.endWeek + 1) {
+        current.endWeek = r.weekNum;
+        if (r.endDate > current.endDate) current.endDate = r.endDate;
+        current.lopCount = Math.max(current.lopCount, r.lopCount);
+      } else {
+        if (current) waves.push(current);
+        current = {
+          namHoc: r.namHoc,
+          heId: r.heId,
+          startWeek: r.weekNum,
+          endWeek: r.weekNum,
+          startDate: r.startDate,
+          endDate: r.endDate,
+          lopCount: r.lopCount
+        };
+      }
+    }
+    if (current) waves.push(current);
+  }
+  return waves;
+}
+
+/**
+ * Lọc các khung tuần OT thuộc phạm vi 1 học kỳ cụ thể (theo Tu_tuan..Den_tuan hoặc Tu_ngay..Den_ngay)
+ * và đánh số Đợt 1, Đợt 2... trong học kỳ đó.
+ */
+function getPlannedWavesForTerm(term = {}, groupedWaves = []) {
+  const namHoc = String(term.namHoc || '').trim();
+  const heId = Number(term.heId);
+  if (!namHoc || !Number.isFinite(heId) || heId <= 0) return [];
+
+  const termStartWeek = Number(term.termStartWeek ?? term.tuTuan);
+  const termEndWeek = Number(term.termEndWeek ?? term.denTuan);
+  const useWeeks =
+    Number.isFinite(termStartWeek) &&
+    Number.isFinite(termEndWeek) &&
+    termStartWeek > 0 &&
+    termEndWeek >= termStartWeek;
+  const termStartDate = formatIsoDate(term.tuNgay);
+  const termEndDate = formatIsoDate(term.denNgay);
+
+  const matched = (groupedWaves || [])
+    .filter((w) => {
+      if (w.namHoc !== namHoc || Number(w.heId) !== heId) return false;
+      if (useWeeks) {
+        return w.startWeek >= termStartWeek && w.startWeek <= termEndWeek;
+      }
+      if (termStartDate && termEndDate) {
+        return w.startDate >= termStartDate && w.startDate <= termEndDate;
+      }
+      return false;
+    })
+    .sort((a, b) => a.startWeek - b.startWeek);
+
+  return matched.map((w, idx) => ({
+    ...w,
+    hocKy: term.hocKy || null,
+    waveNumber: idx + 1,
+    weekRangeLabel: formatWeekRangeLabel(w.startWeek, w.endWeek)
+  }));
+}
+
+/**
+ * Tách danh sách môn tổ chức trong học kỳ (PLAN_LopTinChi_TC) theo đúng từng đợt thi dự kiến
+ * (VD: HK2 Đợt 1 Tuần 34-35 & HK2 Đợt 2 Tuần 45-46) dựa vào Den_tuan của lớp HP và tuần OT của hệ.
+ * Nếu học kỳ/hệ chưa có tuần OT trong PLAN_KeHoachLop -> gộp giữ nguyên 1 bản ghi/môn (tương thích ngược).
+ */
+function expandActiveTermCoursesByExamWaves(rawRows = [], otWeekRows = []) {
+  const groupedWaves = groupPlannedExamWaves(otWeekRows);
+  const buckets = new Map();
+
+  for (const row of rawRows || []) {
+    const termWaves = getPlannedWavesForTerm(row, groupedWaves);
+    const classEndWeek = Number(row.classEndWeek ?? row.denTuan);
+    const hasWaveMapping = termWaves.length > 0 && Number.isFinite(classEndWeek) && classEndWeek > 0;
+
+    let matchedWave = null;
+    if (hasWaveMapping) {
+      matchedWave = termWaves.find((w) => classEndWeek <= w.endWeek) || termWaves[termWaves.length - 1];
+    }
+
+    const waveNum = matchedWave ? matchedWave.waveNumber : 0;
+    const key = `${row.kyDangKy || ''}|${row.idMon || normalizeCourseCode(row.courseCode)}|w${waveNum}`;
+    const existing = buckets.get(key);
+    const addClasses = Number(row.openClassCount) || 1;
+    const rowPlannedDate = formatIsoDate(row.plannedExamDate);
+    const rowClassEndDate = formatIsoDate(row.classEndDate);
+
+    if (!existing) {
+      buckets.set(key, {
+        ...row,
+        openClassCount: addClasses,
+        sampleClassName: String(row.sampleClassName || '').trim(),
+        examWaveNumber: matchedWave ? matchedWave.waveNumber : null,
+        examWaveStartWeek: matchedWave ? matchedWave.startWeek : null,
+        examWaveEndWeek: matchedWave ? matchedWave.endWeek : null,
+        examWaveWeeks: matchedWave ? matchedWave.weekRangeLabel : '',
+        examWaveStartDate: matchedWave ? matchedWave.startDate : '',
+        examWaveEndDate: matchedWave ? matchedWave.endDate : '',
+        plannedExamDate: rowPlannedDate || (matchedWave ? matchedWave.startDate : ''),
+        classEndDate: rowClassEndDate
+      });
+    } else {
+      existing.openClassCount += addClasses;
+      if (!existing.sampleClassName && row.sampleClassName) {
+        existing.sampleClassName = String(row.sampleClassName).trim();
+      }
+      if (rowPlannedDate && (!existing.plannedExamDate || rowPlannedDate < existing.plannedExamDate)) {
+        existing.plannedExamDate = rowPlannedDate;
+      }
+      if (rowClassEndDate && (!existing.classEndDate || rowClassEndDate > existing.classEndDate)) {
+        existing.classEndDate = rowClassEndDate;
+      }
+    }
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => {
+    const da = a.examWaveStartDate || a.plannedExamDate || formatIsoDate(a.tuNgay) || '';
+    const db = b.examWaveStartDate || b.plannedExamDate || formatIsoDate(b.tuNgay) || '';
+    if (da !== db) return da.localeCompare(db);
+    return String(a.courseName || '').localeCompare(String(b.courseName || ''));
+  });
+}
+
+/**
+ * Sinh danh sách các đợt thi dự kiến của học kỳ hiện tại / kế tiếp từ kế hoạch đào tạo (tuần OT)
+ * để hiển thị trong dropdown chọn đợt thi (upcomingBatches) khi PĐT chưa tạo TCT_DotThi chính thức.
+ * Tự động ẩn đợt dự kiến nào đã có TCT_DotThi chính thức trùng khoảng thời gian (đúng hệ ID_he).
+ */
+function buildPlannedUpcomingBatches(activeTermCourses = [], officialBatches = [], now = new Date()) {
+  const todayIso = getVnTodayIso(now);
+  const seen = new Map();
+
+  for (const tc of activeTermCourses || []) {
+    if (!tc.examWaveNumber || !tc.examWaveStartDate) continue;
+    const endDate = tc.examWaveEndDate || tc.examWaveStartDate;
+    if (endDate < todayIso) continue;
+
+    const heId = tc.heId != null ? Number(tc.heId) : null;
+    const hasOfficial = (officialBatches || []).some((b) => {
+      if (heId != null && b.heId != null && Number(b.heId) !== heId) return false;
+      if (tc.namHoc && b.namHoc && String(b.namHoc).trim() !== String(tc.namHoc).trim()) return false;
+      if (tc.hocKy && b.hocKy && Number(b.hocKy) !== Number(tc.hocKy)) return false;
+      return hasDateRangeOverlap(
+        b.startDate || b.tuNgay,
+        b.endDate || b.denNgay,
+        tc.examWaveStartDate,
+        endDate
+      );
+    });
+    if (hasOfficial) continue;
+
+    const dedupeKey = `${tc.kyDangKy || `${tc.namHoc}_${tc.hocKy}`}|${heId || 0}|w${tc.examWaveNumber}`;
+    if (seen.has(dedupeKey)) continue;
+
+    const rangeVi = `${formatViDate(tc.examWaveStartDate)} – ${formatViDate(endDate)}`;
+    seen.set(dedupeKey, {
+      idDotThi: `plan_${tc.kyDangKy || `${tc.hocKy}_${tc.namHoc}`}_w${tc.examWaveNumber}`,
+      examBatchCode: `HK${tc.hocKy || ''}-D${tc.examWaveNumber}`,
+      examBatchName: `Dự kiến HK${tc.hocKy || ''} Đợt ${tc.examWaveNumber} (${tc.namHoc || ''}) — ${tc.examWaveWeeks || ''} (${rangeVi})`.replace(/\s+/g, ' ').trim(),
+      hocKy: tc.hocKy || null,
+      namHoc: String(tc.namHoc || '').trim(),
+      lanThi: 1,
+      heId,
+      startDate: tc.examWaveStartDate,
+      endDate,
+      isPlanned: true,
+      examWaveNumber: tc.examWaveNumber,
+      examWaveWeeks: tc.examWaveWeeks || ''
+    });
+  }
+
+  return Array.from(seen.values()).sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+}
+
 /**
  * Hàm thuần: đối chiếu danh sách môn SV đã hoãn thi với:
- * 1) Các đợt thi đã mở (TCT_DotThi / MARK_TochucThi_TC)
- * 2) Các môn ĐANG ĐƯỢC TỔ CHỨC GIẢNG DẠY TRONG KỲ (PLAN_HocKyDangKy_TC + PLAN_MonTinChi_TC + PLAN_LopTinChi_TC)
+ * 1) Các đợt thi đã mở (TCT_DotThi / MARK_TochucThi_TC) — LỌC CỨNG ĐÚNG HỆ ĐÀO TẠO (ID_he)
+ * 2) Các môn ĐANG ĐƯỢC TỔ CHỨC GIẢNG DẠY TRONG KỲ (PLAN_HocKyDangKy_TC + PLAN_MonTinChi_TC + PLAN_LopTinChi_TC) — LỌC CỨNG ĐÚNG HỆ ĐÀO TẠO (id_he)
  *    -> Báo ngay cho SV đăng ký thi ghép mà KHÔNG cần đợi Phòng Đào tạo tạo đợt thi!
- * Đồng thời loại bỏ các môn SV đã thi lại đạt sau đó.
+ * Đồng thời loại bỏ:
+ * - Môn SV đã thi lại đạt sau đó
+ * - Chính đợt thi mà SV vừa xin hoãn (deferredDotThiId)
+ * - Đợt/lớp đã qua ngày thi (past_exam)
  */
 function matchDeferredExamsWithUpcomingBatches({
   deferredRows = [],
@@ -184,6 +426,7 @@ function matchDeferredExamsWithUpcomingBatches({
   activeTermCourses = [],
   passedCourseCodes = new Set(),
   submittedMakeupCodes = new Set(),
+  studentHeId = null,
   now = new Date()
 } = {}) {
   const passedSet = new Set(
@@ -192,11 +435,21 @@ function matchDeferredExamsWithUpcomingBatches({
   const submittedSet = new Set(
     Array.from(submittedMakeupCodes || []).map((c) => normalizeCourseCode(c)).filter(Boolean)
   );
+  const resolvedStudentHeId = studentHeId != null && Number(studentHeId) > 0 ? Number(studentHeId) : null;
 
-  // Nhóm các đợt thi sắp tới theo idMon & courseCode
+  // Nhóm các đợt thi sắp tới theo idMon & courseCode (chỉ giữ đúng hệ đào tạo nếu biết hệ của SV)
   const batchesByMonId = new Map();
   const batchesByCode = new Map();
+  const officialWaveWindows = [];
   for (const b of upcomingBatchCourses || []) {
+    if (!matchesStudentHe(b.heId, resolvedStudentHeId)) continue;
+    officialWaveWindows.push({
+      hocKy: b.hocKy || null,
+      namHoc: String(b.namHoc || '').trim(),
+      heId: b.heId != null ? Number(b.heId) : null,
+      startDate: formatIsoDate(b.tuNgay),
+      endDate: formatIsoDate(b.denNgay)
+    });
     if (b.idMon != null) {
       const k = Number(b.idMon);
       if (!batchesByMonId.has(k)) batchesByMonId.set(k, []);
@@ -209,10 +462,11 @@ function matchDeferredExamsWithUpcomingBatches({
     }
   }
 
-  // Nhóm các môn đang được tổ chức giảng dạy trong kỳ theo idMon & courseCode
+  // Nhóm các môn đang được tổ chức giảng dạy trong kỳ theo idMon & courseCode (chỉ giữ đúng hệ đào tạo nếu biết hệ của SV)
   const termByMonId = new Map();
   const termByCode = new Map();
   for (const tc of activeTermCourses || []) {
+    if (!matchesStudentHe(tc.heId, resolvedStudentHeId)) continue;
     if (tc.idMon != null) {
       const k = Number(tc.idMon);
       if (!termByMonId.has(k)) termByMonId.set(k, []);
@@ -231,6 +485,7 @@ function matchDeferredExamsWithUpcomingBatches({
   for (const def of deferredRows || []) {
     const code = normalizeCourseCode(def.courseCode);
     if (code && passedSet.has(code)) continue; // SV đã thi lại đạt -> không nhắc thi ghép
+    const deferredDotThiId = def.deferredDotThiId != null ? Number(def.deferredDotThiId) : null;
 
     const batchMatches =
       (def.idMon != null && batchesByMonId.get(Number(def.idMon))) ||
@@ -239,14 +494,14 @@ function matchDeferredExamsWithUpcomingBatches({
 
     const coveredTerms = new Set();
 
-    // 1. Ưu tiên khớp đợt thi chính thức (nếu Phòng Đào tạo đã tạo đợt thi)
+    // 1. Ưu tiên khớp đợt thi chính thức (đúng hệ đào tạo, khác đợt vừa hoãn, chưa qua ngày thi)
     for (const batch of batchMatches) {
+      if (deferredDotThiId != null && batch.idDotThi != null && Number(batch.idDotThi) === deferredDotThiId) {
+        continue; // Không gợi ý ghép lại vào chính đợt thi SV vừa xin hoãn
+      }
+
       const key = `${String(def.studentCode || '').toUpperCase()}|dot:${batch.idDotThi}|${batch.idThi || 0}|${code || def.idMon}`;
       if (seen.has(key)) continue;
-      seen.add(key);
-      if (batch.hocKy && batch.namHoc) {
-        coveredTerms.add(`${batch.hocKy}|${String(batch.namHoc).trim()}`);
-      }
 
       const resolvedCode = code || normalizeCourseCode(batch.courseCode);
       const baseOpp = {
@@ -278,13 +533,20 @@ function matchDeferredExamsWithUpcomingBatches({
         heId: batch.heId != null ? Number(batch.heId) : null,
         alreadySubmitted: Boolean(resolvedCode && submittedSet.has(resolvedCode))
       };
-      opportunities.push({
+      const evaluated = {
         ...baseOpp,
         ...evaluateMakeupDeadlineWindow(baseOpp, now)
-      });
+      };
+      if (evaluated.reminderStage === 'past_exam') continue;
+
+      seen.add(key);
+      if (batch.hocKy && batch.namHoc) {
+        coveredTerms.add(`${batch.hocKy}|${String(batch.namHoc).trim()}`);
+      }
+      opportunities.push(evaluated);
     }
 
-    // 2. Khớp môn ĐANG TỔ CHỨC TRONG KỲ (không cần đợi Phòng Đào tạo tạo đợt thi)
+    // 2. Khớp môn ĐANG TỔ CHỨC TRONG KỲ / KỲ KẾ TIẾP theo từng đợt thi dự kiến (đúng hệ đào tạo, không cần đợi PĐT tạo đợt thi)
     const termMatches =
       (def.idMon != null && termByMonId.get(Number(def.idMon))) ||
       (code && termByCode.get(code)) ||
@@ -292,16 +554,37 @@ function matchDeferredExamsWithUpcomingBatches({
 
     for (const tc of termMatches) {
       const termSig = tc.hocKy && tc.namHoc ? `${tc.hocKy}|${String(tc.namHoc).trim()}` : '';
-      if (termSig && coveredTerms.has(termSig)) continue; // Đã có đợt thi chính thức cho đúng học kỳ này
+      const hasWave = Boolean(tc.examWaveNumber && tc.examWaveStartDate);
 
-      const key = `${String(def.studentCode || '').toUpperCase()}|term:${tc.kyDangKy || termSig}|${code || def.idMon}`;
+      if (hasWave) {
+        // Nếu đợt thi dự kiến này đã có TCT_DotThi chính thức trùng khoảng thời gian (đúng hệ, đúng HK/năm học)
+        // thì ưu tiên tuyệt đối danh sách môn trong TCT_DotThi chính thức để tránh trùng hoặc gợi ý sai
+        const waveAlreadyOfficial = officialWaveWindows.some(
+          (ow) =>
+            (!tc.hocKy || !ow.hocKy || Number(ow.hocKy) === Number(tc.hocKy)) &&
+            (!tc.namHoc || !ow.namHoc || ow.namHoc === String(tc.namHoc).trim()) &&
+            (tc.heId == null || ow.heId == null || Number(ow.heId) === Number(tc.heId)) &&
+            hasDateRangeOverlap(ow.startDate, ow.endDate, tc.examWaveStartDate, tc.examWaveEndDate)
+        );
+        if (waveAlreadyOfficial) continue;
+      } else if (termSig && coveredTerms.has(termSig)) {
+        continue; // Đã có đợt thi chính thức cho đúng học kỳ này
+      }
+
+      const key = `${String(def.studentCode || '').toUpperCase()}|term:${tc.kyDangKy || termSig}|w:${tc.examWaveNumber || 0}|${code || def.idMon}`;
       if (seen.has(key)) continue;
-      seen.add(key);
 
       const classCount = Number(tc.openClassCount) || 1;
       const termLabel = tc.namHoc
         ? `HK${tc.hocKy || ''} (${String(tc.namHoc).trim()})`.trim()
         : 'Học kỳ hiện tại';
+      const waveRangeVi =
+        tc.examWaveStartDate && tc.examWaveEndDate
+          ? `${formatViDate(tc.examWaveStartDate)} – ${formatViDate(tc.examWaveEndDate)}`
+          : '';
+      const batchDisplayName = hasWave
+        ? `Dự kiến HK${tc.hocKy || ''} Đợt ${tc.examWaveNumber} (${String(tc.namHoc || '').trim()}) — ${tc.examWaveWeeks || ''}${waveRangeVi ? ` (${waveRangeVi})` : ''} • ${classCount} lớp HP`.replace(/\s+/g, ' ').trim()
+        : `Tổ chức trong ${termLabel} (${classCount} lớp HP — Dự kiến thi cuối kỳ)`;
 
       const resolvedCode = code || normalizeCourseCode(tc.courseCode);
       const baseOpp = {
@@ -315,17 +598,21 @@ function matchDeferredExamsWithUpcomingBatches({
           def.deferredSchoolYear
             ? `HK${def.deferredSemester || ''} ${def.deferredSchoolYear}`.trim()
             : '',
-        idDotThi: null,
+        idDotThi: hasWave
+          ? `plan_${tc.kyDangKy || `${tc.hocKy}_${tc.namHoc}`}_w${tc.examWaveNumber}`
+          : null,
         idThi: null,
         kyDangKy: tc.kyDangKy || null,
-        examBatchCode: '',
-        examBatchName: `Tổ chức trong ${termLabel} (${classCount} lớp HP — Dự kiến thi cuối kỳ)`,
+        examWaveNumber: tc.examWaveNumber || null,
+        examWaveWeeks: tc.examWaveWeeks || '',
+        examBatchCode: hasWave ? `HK${tc.hocKy || ''}-D${tc.examWaveNumber}` : '',
+        examBatchName: batchDisplayName,
         examSemester: tc.hocKy || null,
         examSchoolYear: String(tc.namHoc || '').trim(),
-        examStartDate: '',
-        examEndDate: formatIsoDate(tc.denNgay),
+        examStartDate: hasWave ? tc.examWaveStartDate : '',
+        examEndDate: hasWave ? (tc.examWaveEndDate || tc.examWaveStartDate) : formatIsoDate(tc.denNgay),
         examDate: '',
-        plannedExamDate: formatIsoDate(tc.plannedExamDate),
+        plannedExamDate: formatIsoDate(tc.plannedExamDate) || (hasWave ? tc.examWaveStartDate : ''),
         classEndDate: formatIsoDate(tc.classEndDate),
         examPeriod: '',
         examClassName: String(tc.sampleClassName || '').trim(),
@@ -333,10 +620,14 @@ function matchDeferredExamsWithUpcomingBatches({
         heId: tc.heId != null ? Number(tc.heId) : null,
         alreadySubmitted: Boolean(resolvedCode && submittedSet.has(resolvedCode))
       };
-      opportunities.push({
+      const evaluated = {
         ...baseOpp,
         ...evaluateMakeupDeadlineWindow(baseOpp, now)
-      });
+      };
+      if (evaluated.reminderStage === 'past_exam') continue;
+
+      seen.add(key);
+      opportunities.push(evaluated);
     }
   }
 
@@ -399,10 +690,13 @@ function buildDeferredExamPush(opp) {
     const termStr = opp.examSchoolYear
       ? `HK${opp.examSemester || ''} (${opp.examSchoolYear})`.trim()
       : 'học kỳ hiện tại';
+    const wavePart = opp.examWaveNumber && opp.examWaveWeeks
+      ? ` — Đợt ${opp.examWaveNumber} (${opp.examWaveWeeks}${examVi ? `, từ ${examVi}` : ''})`
+      : '';
     const advice = deadlineVi ? ` Nên nộp đơn trước ${deadlineVi} (trước kỳ thi 2–3 tuần).` : ' Nên nộp đơn trước kỳ thi 2–3 tuần.';
     return {
-      title: `📝 Môn hoãn thi đang mở lớp trong kỳ: ${opp.courseName}`,
-      body: `Môn ${opp.courseName} (${opp.courseCode}) đang tổ chức giảng dạy trong ${termStr} (${opp.openClassCount || 1} lớp HP).${advice} Nhấn để vào Một cửa đăng ký thi ghép!`,
+      title: `📝 Môn hoãn thi có lớp mở trong kỳ: ${opp.courseName}`,
+      body: `Môn ${opp.courseName} (${opp.courseCode}) có tổ chức trong ${termStr}${wavePart} (${opp.openClassCount || 1} lớp HP).${advice} Nhấn để vào Một cửa đăng ký thi ghép!`,
       data: baseData
     };
   }
@@ -499,33 +793,95 @@ async function fetchUpcomingExamBatchCourses(pool) {
 }
 
 /**
- * Truy vấn danh sách các môn ĐANG ĐƯỢC TỔ CHỨC GIẢNG DẠY TRONG HỌC KỲ HIỆN TẠI / SẮP TỚI
- * (PLAN_HocKyDangKy_TC + PLAN_MonTinChi_TC + PLAN_LopTinChi_TC) — không cần đợi tạo TCT_DotThi!
+ * Truy vấn lịch các tuần Ôn + thi (ID_ky_hieu = 2, ký hiệu 'OT') theo từng Năm học & Hệ đào tạo
+ * từ kế hoạch đào tạo chính thức (PLAN_KeHoachLop + PLAN_KeHoachTuan + PLAN_KeHoachNam).
  */
-async function fetchActiveTermCourses(pool) {
+async function fetchPlannedExamWindows(pool) {
   const res = await pool.request().query(`
     SELECT
-      hk.Ky_dang_ky AS kyDangKy,
-      hk.Hoc_ky AS hocKy,
-      hk.Nam_hoc AS namHoc,
-      hk.Tu_ngay AS tuNgay,
-      hk.Den_ngay AS denNgay,
-      mtc.ID_mon AS idMon,
-      mh.Ky_hieu AS courseCode,
-      mh.Ten_mon AS courseName,
-      COUNT(DISTINCT ltc.ID_lop_tc) AS openClassCount,
-      MIN(ltc.Ten_lop_hp) AS sampleClassName,
-      MIN(COALESCE(CAST(ltc.Ngay_thi_ket_thuc_mon AS DATETIME), ltc.Ngay_thi)) AS plannedExamDate,
-      MAX(ltc.Den_ngay) AS classEndDate
-    FROM PLAN_HocKyDangKy_TC hk
-    JOIN PLAN_MonTinChi_TC mtc ON mtc.Ky_dang_ky = hk.Ky_dang_ky
-    JOIN PLAN_LopTinChi_TC ltc ON ltc.ID_mon_tc = mtc.ID_mon_tc AND ISNULL(ltc.Huy_lop, 0) = 0
-    JOIN dmMonHoc mh ON mtc.ID_mon = mh.ID_mon
-    WHERE hk.Den_ngay >= CAST(GETDATE() AS DATE)
-    GROUP BY hk.Ky_dang_ky, hk.Hoc_ky, hk.Nam_hoc, hk.Tu_ngay, hk.Den_ngay, mtc.ID_mon, mh.Ky_hieu, mh.Ten_mon
-    ORDER BY hk.Tu_ngay ASC, mh.Ten_mon ASC
+      khn.Nam_hoc AS namHoc,
+      l.ID_he AS heId,
+      t.Tuan_thu AS weekNum,
+      CAST(t.Tu_ngay AS DATE) AS startDate,
+      CAST(t.Den_ngay AS DATE) AS endDate,
+      COUNT(DISTINCT kl.ID_lop) AS lopCount
+    FROM PLAN_KeHoachLop kl
+    JOIN PLAN_KeHoachTuan t ON kl.ID_kh_tuan = t.ID_kh_tuan
+    JOIN PLAN_KeHoachNam khn ON t.ID_kh = khn.ID_kh
+    JOIN STU_Lop l ON kl.ID_lop = l.ID_lop
+    WHERE kl.ID_ky_hieu = 2
+      AND khn.Den_ngay >= CAST(GETDATE() AS DATE)
+      AND l.ID_he IS NOT NULL
+      AND l.ID_he > 0
+    GROUP BY khn.Nam_hoc, l.ID_he, t.Tuan_thu, CAST(t.Tu_ngay AS DATE), CAST(t.Den_ngay AS DATE)
+    ORDER BY khn.Nam_hoc ASC, l.ID_he ASC, t.Tuan_thu ASC
   `);
   return res.recordset || [];
+}
+
+/**
+ * Truy vấn danh sách các môn ĐANG ĐƯỢC TỔ CHỨC GIẢNG DẠY TRONG HỌC KỲ HIỆN TẠI / KẾ TIẾP
+ * (PLAN_HocKyDangKy_TC + PLAN_MonTinChi_TC + PLAN_LopTinChi_TC) — không cần đợi tạo TCT_DotThi!
+ * Tự động phân tách theo từng đợt thi dự kiến của học kỳ (VD: HK2 Đợt 1 Tuần 34-35 & Đợt 2 Tuần 45-46)
+ * dựa trên Den_tuan của lớp HP và lịch tuần Ôn + thi (OT) trong PLAN_KeHoachLop.
+ */
+async function fetchActiveTermCourses(pool, plannedExamWindows = null) {
+  const [res, otWeeks] = await Promise.all([
+    pool.request().query(`
+      SELECT
+        hk.Ky_dang_ky AS kyDangKy,
+        hk.Hoc_ky AS hocKy,
+        hk.Nam_hoc AS namHoc,
+        hk.id_he AS heId,
+        hk.Tu_tuan AS termStartWeek,
+        hk.Den_tuan AS termEndWeek,
+        hk.Tu_ngay AS tuNgay,
+        hk.Den_ngay AS denNgay,
+        mtc.ID_mon AS idMon,
+        mh.Ky_hieu AS courseCode,
+        mh.Ten_mon AS courseName,
+        ltc.Den_tuan AS classEndWeek,
+        COUNT(DISTINCT ltc.ID_lop_tc) AS openClassCount,
+        MIN(ltc.Ten_lop_hp) AS sampleClassName,
+        MIN(COALESCE(CAST(ltc.Ngay_thi_ket_thuc_mon AS DATETIME), ltc.Ngay_thi)) AS plannedExamDate,
+        MAX(ltc.Den_ngay) AS classEndDate
+      FROM PLAN_HocKyDangKy_TC hk
+      JOIN PLAN_MonTinChi_TC mtc ON mtc.Ky_dang_ky = hk.Ky_dang_ky
+      JOIN PLAN_LopTinChi_TC ltc ON ltc.ID_mon_tc = mtc.ID_mon_tc AND ISNULL(ltc.Huy_lop, 0) = 0
+      JOIN dmMonHoc mh ON mtc.ID_mon = mh.ID_mon
+      WHERE hk.Den_ngay >= CAST(GETDATE() AS DATE)
+      GROUP BY
+        hk.Ky_dang_ky, hk.Hoc_ky, hk.Nam_hoc, hk.id_he,
+        hk.Tu_tuan, hk.Den_tuan, hk.Tu_ngay, hk.Den_ngay,
+        mtc.ID_mon, mh.Ky_hieu, mh.Ten_mon, ltc.Den_tuan
+      ORDER BY hk.Tu_ngay ASC, mh.Ten_mon ASC, ltc.Den_tuan ASC
+    `),
+    Array.isArray(plannedExamWindows)
+      ? Promise.resolve(plannedExamWindows)
+      : fetchPlannedExamWindows(pool).catch(() => [])
+  ]);
+  return expandActiveTermCoursesByExamWaves(res.recordset || [], otWeeks || []);
+}
+
+/**
+ * Tra cứu ID_he (hệ đào tạo: 4=ĐHCQ, 6=ĐTTX, 3=Thạc sĩ, ...) của sinh viên từ CSDL TUAF (chỉ đọc)
+ */
+async function fetchStudentHeId(pool, idSv) {
+  if (!idSv) return null;
+  try {
+    const res = await pool.request()
+      .input('idSv', sql.NVarChar(100), String(idSv))
+      .query(`
+        SELECT TOP 1 l.ID_he AS heId
+        FROM STU_DanhSach ds
+        JOIN STU_Lop l ON ds.ID_lop = l.ID_lop
+        WHERE ds.ID_sv = @idSv AND l.ID_he IS NOT NULL AND l.ID_he > 0
+      `);
+    const v = res.recordset?.[0]?.heId;
+    return v != null && Number(v) > 0 ? Number(v) : null;
+  } catch (_e) {
+    return null;
+  }
 }
 
 /**
@@ -630,9 +986,13 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
   if (!user || !user.tuafStudentId) return empty;
   try {
     const pool = await getPool();
-    const studentHeId = studentProfile?.heId != null ? Number(studentProfile.heId) : null;
+    let studentHeId =
+      studentProfile?.heId != null && Number(studentProfile.heId) > 0
+        ? Number(studentProfile.heId)
+        : null;
 
     const [
+      resolvedHeId,
       deferrableExams,
       deferredRows,
       upcomingBatchCourses,
@@ -642,6 +1002,7 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       approvedDeferRequests,
       submittedMakeupRequests
     ] = await Promise.all([
+      studentHeId != null ? Promise.resolve(studentHeId) : fetchStudentHeId(pool, user.tuafStudentId),
       fetchStudentUpcomingExams(pool, user.tuafStudentId).catch(() => []),
       fetchStudentDeferredExams(pool, user.tuafStudentId).catch(() => []),
       fetchUpcomingExamBatchCourses(pool).catch(() => []),
@@ -664,6 +1025,8 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       }).catch(() => [])
     ]);
 
+    studentHeId = resolvedHeId;
+
     const passedCodes = new Set(
       (userGrades || [])
         .filter((g) => g.letterGrade && g.letterGrade !== 'F' && g.letterGrade !== 'I')
@@ -671,17 +1034,18 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
     );
     const submittedMakeupCodes = extractSubmittedMakeupCourseCodes(submittedMakeupRequests);
 
-    // Ưu tiên đợt thi trùng hệ đào tạo (ID_he) của SV lên đầu
-    const sortByHe = (a, b) => {
-      if (studentHeId != null) {
-        const aMatch = a.heId === studentHeId ? 0 : (a.heId == null ? 1 : 2);
-        const bMatch = b.heId === studentHeId ? 0 : (b.heId == null ? 1 : 2);
-        if (aMatch !== bMatch) return aMatch - bMatch;
-      }
-      return String(a.startDate || a.examStartDate || '').localeCompare(String(b.startDate || b.examStartDate || ''));
-    };
-
-    const upcomingBatches = [...rawBatches].sort(sortByHe);
+    // LỌC CỨNG danh sách đợt thi sắp mở đúng theo hệ đào tạo (ID_he) của sinh viên ("của hệ nào load ra của hệ đó"),
+    // đồng thời bổ sung các đợt thi dự kiến của học kỳ kế tiếp (theo tuần OT) nếu PĐT chưa tạo TCT_DotThi chính thức.
+    const officialBatches = [...rawBatches]
+      .filter((b) => matchesStudentHe(b.heId, studentHeId))
+      .sort((a, b) => String(a.startDate || '').localeCompare(String(b.startDate || '')));
+    const studentActiveTermCourses = (activeTermCourses || []).filter((tc) =>
+      matchesStudentHe(tc.heId, studentHeId)
+    );
+    const plannedBatches = buildPlannedUpcomingBatches(studentActiveTermCourses, officialBatches);
+    const upcomingBatches = [...officialBatches, ...plannedBatches].sort((a, b) =>
+      String(a.startDate || '').localeCompare(String(b.startDate || ''))
+    );
 
     // Hợp nhất các môn hoãn thi từ CSDL (Hoan_thi=1) + đơn DON_HOAN_THI đã nộp/duyệt trên App
     const mergedDeferredMap = new Map();
@@ -694,6 +1058,7 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
           idMon: row.idMon || null,
           courseCode: code,
           courseName: String(row.courseName || '').trim(),
+          deferredDotThiId: row.deferredDotThiId != null ? Number(row.deferredDotThiId) : null,
           deferredTerm: row.deferredSchoolYear ? `HK${row.deferredSemester || ''} ${row.deferredSchoolYear}`.trim() : '',
           deferredReason: String(row.deferredReason || '').trim(),
           source: 'tuaf_db',
@@ -711,6 +1076,7 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
             idMon: ex.idMon || null,
             courseCode: code,
             courseName: String(ex.courseName || '').trim(),
+            deferredDotThiId: ex.idDotThi != null && Number.isFinite(Number(ex.idDotThi)) ? Number(ex.idDotThi) : null,
             deferredTerm: ex.examBatchName || ex.examDate || '',
             deferredReason: String(reqRow.formData?.reason || '').trim(),
             source: 'app_request',
@@ -719,13 +1085,14 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       }
     }
 
-    // Ghép danh sách đợt thi / môn tổ chức trong kỳ phù hợp cho từng môn đã hoãn
+    // Ghép danh sách đợt thi / môn tổ chức trong kỳ phù hợp (đúng hệ đào tạo, khác đợt vừa hoãn, chưa qua ngày thi)
     const matchedOpps = matchDeferredExamsWithUpcomingBatches({
       deferredRows: Array.from(mergedDeferredMap.values()).map((d) => ({
         studentCode: user.username,
         idMon: d.idMon,
         courseCode: d.courseCode,
         courseName: d.courseName,
+        deferredDotThiId: d.deferredDotThiId,
         deferredReason: d.deferredReason,
         deferredSemester: '',
         deferredSchoolYear: d.deferredTerm
@@ -733,8 +1100,9 @@ async function getStudentExamOneStopContext(user, { studentProfile = null } = {}
       upcomingBatchCourses,
       activeTermCourses,
       passedCourseCodes: passedCodes,
-      submittedMakeupCodes
-    }).sort(sortByHe);
+      submittedMakeupCodes,
+      studentHeId
+    }).sort((a, b) => String(a.estimatedExamDate || '').localeCompare(String(b.estimatedExamDate || '')));
 
     const oppsByCode = new Map();
     for (const opp of matchedOpps) {
@@ -781,6 +1149,7 @@ async function fetchStudentDeferredExams(pool, idSv) {
     .query(`
       SELECT
         sv.Ma_sv AS studentCode,
+        t.ID_dot_thi AS deferredDotThiId,
         t.ID_mon AS idMon,
         mh.Ky_hieu AS courseCode,
         mh.Ten_mon AS courseName,
@@ -800,13 +1169,14 @@ async function fetchStudentDeferredExams(pool, idSv) {
 /**
  * Trả về danh sách cơ hội đăng ký thi ghép cho 1 sinh viên đang đăng nhập trên App
  * (cả khi Phòng Đào tạo chưa tạo đợt thi — chỉ cần môn có tổ chức giảng dạy trong kỳ,
- * kèm mốc đếm ngược & hạn khuyến nghị nộp đơn trước kỳ thi 2-3 tuần)
+ * LỌC CỨNG ĐÚNG HỆ ĐÀO TẠO ID_he của SV, kèm mốc đếm ngược & hạn khuyến nghị nộp sớm 2-3 tuần)
  */
 async function getStudentDeferredExamOpportunities(user, { now = new Date() } = {}) {
   if (!user || !user.tuafStudentId) return [];
   try {
     const pool = await getPool();
     const [
+      studentHeId,
       deferredRows,
       upcomingBatchCourses,
       activeTermCourses,
@@ -814,6 +1184,7 @@ async function getStudentDeferredExamOpportunities(user, { now = new Date() } = 
       approvedDeferRequests,
       submittedMakeupRequests
     ] = await Promise.all([
+      fetchStudentHeId(pool, user.tuafStudentId),
       fetchStudentDeferredExams(pool, user.tuafStudentId).catch(() => []),
       fetchUpcomingExamBatchCourses(pool).catch(() => []),
       fetchActiveTermCourses(pool).catch(() => []),
@@ -852,6 +1223,7 @@ async function getStudentDeferredExamOpportunities(user, { now = new Date() } = 
         if (code) existingCodes.add(code);
         combinedDeferred.push({
           studentCode: user.username,
+          deferredDotThiId: ex.idDotThi != null && Number.isFinite(Number(ex.idDotThi)) ? Number(ex.idDotThi) : null,
           idMon: ex.idMon || null,
           courseCode: code,
           courseName: String(ex.courseName || '').trim(),
@@ -868,6 +1240,7 @@ async function getStudentDeferredExamOpportunities(user, { now = new Date() } = 
       activeTermCourses,
       passedCourseCodes: passedCodes,
       submittedMakeupCodes,
+      studentHeId,
       now
     }).filter((opp) => opp.reminderStage !== 'past_exam');
   } catch (err) {
@@ -921,7 +1294,12 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
   let suppressedSubmitted = 0;
 
   for (const stu of students || []) {
-    const [deferredRows, grades, makeupReqs, deferReqs] = await Promise.all([
+    const [studentHeId, deferredRows, grades, makeupReqs, deferReqs] = await Promise.all([
+      deps.fetchStudentHeId
+        ? deps.fetchStudentHeId(pool, stu.tuafStudentId)
+        : stu.heId != null
+        ? Promise.resolve(Number(stu.heId))
+        : fetchStudentHeId(pool, stu.tuafStudentId),
       deps.fetchStudentDeferredExams
         ? deps.fetchStudentDeferredExams(pool, stu.tuafStudentId)
         : fetchStudentDeferredExams(pool, stu.tuafStudentId).catch(() => []),
@@ -956,6 +1334,7 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
         if (code) existingCodes.add(code);
         combinedDeferred.push({
           studentCode: stu.username,
+          deferredDotThiId: ex.idDotThi != null && Number.isFinite(Number(ex.idDotThi)) ? Number(ex.idDotThi) : null,
           idMon: ex.idMon || null,
           courseCode: code,
           courseName: String(ex.courseName || '').trim(),
@@ -981,6 +1360,7 @@ async function scanAndNotifyDeferredExams({ deps = {}, now = new Date() } = {}) 
       activeTermCourses,
       passedCourseCodes: passedCodes,
       submittedMakeupCodes,
+      studentHeId,
       now
     }).filter((o) => o.reminderStage !== 'past_exam');
 
@@ -1089,6 +1469,12 @@ module.exports = {
   EARLY_WINDOW_DAYS,
   RECOMMENDED_LEAD_DAYS,
   FINAL_CALL_DAYS,
+  matchesStudentHe,
+  hasDateRangeOverlap,
+  groupPlannedExamWaves,
+  getPlannedWavesForTerm,
+  expandActiveTermCoursesByExamWaves,
+  buildPlannedUpcomingBatches,
   buildExamBatchDisplayName,
   evaluateMakeupDeadlineWindow,
   extractSubmittedMakeupCourseCodes,
@@ -1096,10 +1482,12 @@ module.exports = {
   buildDeferredExamPush,
   buildDeferredExamEmail,
   fetchUpcomingExamBatchCourses,
+  fetchPlannedExamWindows,
   fetchActiveTermCourses,
   fetchUpcomingExamBatches,
   fetchStudentUpcomingExams,
   fetchStudentDeferredExams,
+  fetchStudentHeId,
   getStudentDeferredExamOpportunities,
   getStudentExamOneStopContext,
   scanAndNotifyDeferredExams
